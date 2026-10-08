@@ -193,8 +193,8 @@ UINT32 dt_flatten_node(DeviceTreeNode *node, UINT8 *buf) {
   return offset;
 }
 
-static void dt_prop(AppContext *ctx, DeviceTreeNode *node, const CHAR8 *name, VOID *data, UINT32 len) {
-  DeviceTreeNodeProperty *p = dt_create_property(ctx, name, data, len);
+static void dt_prop(AppContext *ctx, DeviceTreeNode *node, const CHAR8 *name, const VOID *data, UINT32 len) {
+  DeviceTreeNodeProperty *p = dt_create_property(ctx, name, (VOID *)data, len);
   if (p)
     dt_add_property(ctx, node, p);
 }
@@ -288,6 +288,7 @@ static BOOLEAN smbios_system_uuid(AppContext *ctx, UINT8 out[16]) {
   return FALSE;
 }
 
+#if defined(__aarch64__)
 // the MPIDR of each GICC entry (type 0x0B) in the ACPI MADT, returns how many were stored
 // flags (bit 0 = enabled) are at offset 12 and the MPIDR at 68, offsets 20 and 40 are the
 // performance interrupt and the GICV base and read as zero for every CPU
@@ -444,6 +445,7 @@ static UINTN fdt_cpu_mpidrs(AppContext *ctx, UINT64 *out, UINT32 *cap, UINTN max
   }
   return found;
 }
+#endif
 
 static BOOLEAN uuid_str_to_bytes(const CHAR8 *str, UINT8 out[16]) {
   UINTN oi = 0;

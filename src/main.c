@@ -143,6 +143,7 @@ static VOID boot_keys_apply(AppContext *ctx, CONST CHAR8 **cmdline, BOOLEAN *own
 
 // appends a space unless the command line has rd= already. unused, its call in
 // prepare_handoff is commented out until a ramdisk root works
+__attribute__((unused))
 static EFI_STATUS append_ramdisk_boot_arg(
     AppContext *ctx, const CHAR8 **cmdline, BOOLEAN *owned) {
   const CHAR8 suffix[] = " ";
