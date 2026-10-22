@@ -348,7 +348,7 @@ static BOOLEAN node_is_cpu(DeviceTreeNode *node) {
 // nodes the arm64 loader builds itself or the kernel has no use for, and whatever is switched off.
 // a vendor tree is hundreds of kilobytes, most of it disabled devices and pin groups
 static BOOLEAN arm64_leave_out(UINT32 depth, const CHAR8 *name, FdtLevel *lv, FdtLevel *up) {
-  static const CHAR8 *const own[] = { "cpus", "psci", "memory", "reserved-memory", "aliases",
+  static const CHAR8 *const own[] = { "cpus", "psci", "memory", "aliases",
                                       "__symbols__", "__fixups__", "__local_fixups__" };
   if (lv->disabled || up->is_pinctrl)
     return TRUE;
