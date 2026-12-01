@@ -55,6 +55,7 @@
         gpu = "/soc@0/gpu@3d00000";
         gmu = "/soc@0/gmu@3d6a000";
         gpusmmu = "/soc@0/iommu@3da0000";
+        pcie4 = "/soc@0/pcie@1c00000";                  # the WCN6855 wifi
       in pkgs.callPackage ./nix/linux-dtb.nix {
         linuxSrc = pkgs.fetchurl {
           url = "https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.2.9.tar.xz";
@@ -89,6 +90,11 @@
             value = [ "704" "705" ] ++ map toString (pkgs.lib.range 710 721); }
           # probing pcie3a (the wwan slot) reset the machine right after its root port was read
           { node = "/soc@0/pcie@1c10000"; prop = "status"; value = "disabled"; }
+          # PDDesignWarePCI's iMSI for the WCN6855: msi0-3 (SPI 141-144) as GIC INTIDs, and 64MiB
+          # below 4GiB for its 32-bit dma, which the loader allocates at boot (puredarwin,dma32)
+          { node = pcie4; prop = "interrupt-parent"; type = "x"; value = "0x7ff00002"; }
+          { node = pcie4; prop = "interrupts"; type = "u"; value = [ "173" "174" "175" "176" ]; }
+          { node = pcie4; prop = "puredarwin,dma32-size"; type = "x"; value = "0x4000000"; }
         ];
       };
       ia32 = i686.callPackage ./. {
