@@ -222,6 +222,35 @@ static void import_prop(AppContext *ctx, FdtLevel *lv, const CHAR8 *name, const 
     uefi_call_wrapper(ctx->bs->FreePool, 1, out);
 }
 
+#if defined(__aarch64__)
+// puredarwin,dma32-size on a node asks for that much RAM below 4GiB. xnu manages only the largest
+// RAM run, which on the X13s lies above 4GiB, so a 32-bit DMA device has none of its own. The block
+// is reserved memory, so nothing after ExitBootServices takes it, and the node gets
+// puredarwin,dma32 = <base size> as two native u64s in its place
+// 64KiB: a whole number of xnu's 16KiB pages, and the alignment firmware memory asks for
+#define DMA32_ALIGN 0x10000ULL
+
+static void add_dma32(AppContext *ctx, DeviceTreeNode *node, const UINT8 *v, UINT32 len) {
+  if (len != 4) {
+    log_error(L"DT: puredarwin,dma32-size is %u bytes, not one cell\r\n", len);
+    return;
+  }
+  
+  UINT64 size = ((UINT64)be32(v) + DMA32_ALIGN - 1) & ~(UINT64)(DMA32_ALIGN - 1);
+  EFI_PHYSICAL_ADDRESS base = 0xffffffffULL;
+  // uefi aligns pages to 4KiB only. One more alignment's worth leaves room to round up
+  EFI_STATUS status = uefi_call_wrapper(ctx->bs->AllocatePages, 4, AllocateMaxAddress,
+      EfiReservedMemoryType, (UINTN)((size + DMA32_ALIGN) >> EFI_PAGE_SHIFT), &base);
+  if (EFI_ERROR(status)) {
+    log_error(L"DT: no dma32 block of 0x%lx below 4GiB: %r\r\n", size, status);
+    return;
+  }
+  base = (base + DMA32_ALIGN - 1) & ~(UINT64)(DMA32_ALIGN - 1);
+  UINT64 range[2] = { base, size };
+  add_prop(ctx, node, "puredarwin,dma32", range, sizeof(range));
+  log_info(L"DT: dma32 0x%lx-0x%lx\r\n", base, base + size);
+}
+#endif
 // a node's properties all come before its children, so what the conversion needs is read ahead
 static void scan_node(const UINT8 *st, const CHAR8 *strings, FdtLevel *lv, UINT32 *phandle,
                       UINT32 *icells) {
@@ -453,6 +482,11 @@ EFI_STATUS dt_import_fdt(AppContext *ctx, DeviceTreeNode *root, DeviceTreeNode *
         continue;
       }
 #if defined(__aarch64__)
+      // not a property the kernel sees.
+      if (str_eq(pname, "puredarwin,dma32-size")) {
+        add_dma32(ctx, lv->node, v, len);
+        continue;
+      }
       // the root keeps the loader's compatible and model, the platform expert matches on them
       if (depth == 1 && (str_eq(pname, "compatible") || str_eq(pname, "model")))
         continue;
