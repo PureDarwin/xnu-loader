@@ -904,17 +904,21 @@ static BOOLEAN read_ext4_uuid_from_blockio(XnuBlockIoProtocol *bio, CHAR8 uuid_s
     0xAF,0x3D,0xC6,0x0F,0x83,0x84,0x72,0x47,
     0x8E,0x79,0x3D,0x69,0xD8,0x47,0x7D,0xE4
   };
-  UINT8 block[512] __attribute__((aligned(512)));
+  UINT8 block[4096] __attribute__((aligned(4096)));
+  UINT8 *sb;
   UINT64 entries_lba;
-  UINT32 entry_size, entry_count, media_id;
+  UINT32 entry_size, entry_count, media_id, block_size;
   UINT64 part_lba = 0;
 
-  if (!bio || !bio->MediaInfo || bio->MediaInfo->BlockSize != 512)
+  if (!bio || !bio->MediaInfo)
+    return FALSE;
+  block_size = bio->MediaInfo->BlockSize;
+  if (block_size < 512 || block_size > sizeof(block))
     return FALSE;
 
   media_id = bio->MediaInfo->MediaId;
   if (EFI_ERROR(uefi_call_wrapper(bio->ReadBlocks, 5,
-                                  bio, media_id, 1, sizeof(block), block)))
+                                  bio, media_id, 1, block_size, block)))
     return FALSE;
   if (CompareMem(block, "EFI PART", 8) != 0)
     return FALSE;
@@ -926,10 +930,10 @@ static BOOLEAN read_ext4_uuid_from_blockio(XnuBlockIoProtocol *bio, CHAR8 uuid_s
     return FALSE;
 
   for (UINT32 idx = 0; idx < entry_count && idx < 128; idx++) {
-    UINT64 lba = entries_lba + ((UINT64)idx * entry_size) / 512;
-    UINTN off = (UINTN)(((UINT64)idx * entry_size) % 512);
+    UINT64 lba = entries_lba + ((UINT64)idx * entry_size) / block_size;
+    UINTN off = (UINTN)(((UINT64)idx * entry_size) % block_size);
     if (EFI_ERROR(uefi_call_wrapper(bio->ReadBlocks, 5,
-                                    bio, media_id, lba, sizeof(block), block)))
+                                    bio, media_id, lba, block_size, block)))
       return FALSE;
     if (!guid_eq_raw(block + off, linux_fs_guid))
       continue;
@@ -940,14 +944,15 @@ static BOOLEAN read_ext4_uuid_from_blockio(XnuBlockIoProtocol *bio, CHAR8 uuid_s
   if (part_lba == 0)
     return FALSE;
 
-  /* superblock at partition byte 1024 == LBA part_lba + 2 */
+  /* superblock at partition byte 1024 */
   if (EFI_ERROR(uefi_call_wrapper(bio->ReadBlocks, 5,
-                                  bio, media_id, part_lba + 2, sizeof(block), block)))
+                                  bio, media_id, part_lba + 1024 / block_size, block_size, block)))
     return FALSE;
-  if ((UINT16)(block[0x38] | ((UINT16)block[0x39] << 8)) != 0xEF53)
+  sb = block + 1024 % block_size;
+  if ((UINT16)(sb[0x38] | ((UINT16)sb[0x39] << 8)) != 0xEF53)
     return FALSE;
 
-  fmt_uuid_bytes(block + 0x68, uuid_str);
+  fmt_uuid_bytes(sb + 0x68, uuid_str);
   log_info(L"DT: found ext4 boot UUID %a at GPT LBA %lu\r\n", uuid_str, part_lba);
   return TRUE;
 }
