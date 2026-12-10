@@ -9,32 +9,82 @@
 #include "serial.h"
 #include "platform.h"
 
+// the loader's main flow for x86_64, ia32 and arm64, riscv64 has its own copy in riscv64.c
+// efi_main runs the stages at the bottom of this file in order
+
+// the command line when there is no boot-args.txt
+#define DEFAULT_BOOT_ARGS "-v debug=0x219 -nogzalloc_mode keepsyms=1 serial=3 gopconsole=1"
+
+// boot keys are polled 25 times 20ms apart, half a second in all
+#define BOOT_KEY_POLLS        25
+#define BOOT_KEY_POLL_US      20000
+
+// largest single Read(), some firmware fails one read of a whole large file
+#define FILE_READ_CHUNK       0x1000000
+
+// arm64 placement gives up after this many L2 blocks
+#define PLACEMENT_TRIES       64ULL
+
+// x86 stages the kernel anywhere below 2GB, the copy after ExitBootServices moves it
+#define X86_STAGING_MAX_ADDR  0x7FFFFFFF
+// where x86 XNU wants its unslid image, the copy puts it here plus kslide
+#define X86_KERNEL_PHYS       0x100000ULL
+
+// the kernel's first stack, below 4GB, its top 16 bytes left free
+#define KERNEL_STACK_MAX_ADDR 0xFFFFFFFFULL
+#define KERNEL_STACK_PAGES    16
+#define KERNEL_STACK_TOP_PAD  16
+
+// 64KB at XNU_MEMMAP_PHYS for the relocated memory map
+#define MEMMAP_RESERVED_PAGES 16
+// XNU's zone limit on memory map descriptors, more only earns a warning
+#define XNU_MEMMAP_MAX_DESCRIPTORS 128
+
+// mach_header_64 flag kc-builder sets on a kernel collection
+#define MH_DYLIB_IN_CACHE     0x80000000u
+
+// the jump target, set after ExitBootServices. on x86 the copy and the jump run on
+// another stack (finish_boot_and_jump), so they go through globals rather than locals
 static VOID   *g_jump_entry;
 static UINT64  g_jump_args;
+static VOID   *g_jump_stack;
 
 #if defined(PD_ARCH_X86)
+// the staged kernel and where finish_boot_and_jump copies it
+static UINT64  g_copy_src;
+static UINT64  g_copy_dst;
+static UINT64  g_copy_bytes;
+
 // a stripe along the bottom of the screen for each step after the firmware is gone, the only
-// sign of progress on a machine without a serial port. row 0 is the lowest
+// sign of progress on a machine without a serial port. row 0 is the lowest, boot.c uses 4 to 8
 static UINT64 g_fb_base;
 static UINT32 g_fb_pitch, g_fb_w, g_fb_h;
 
 // off for now, the stripes cover console text on real hardware
 #define PD_FB_STRIPES 0
 
+// 16 lines per stripe, the last 4 left as a gap
+#define FB_STRIPE_HEIGHT 16
+#define FB_STRIPE_GAP    4
+
+// row and colour (0xAARRGGBB) of each step here
+#define STRIPE_EBS_RETURNED   0, 0xffff0000   // red, ExitBootServices returned
+#define STRIPE_COPY_START     1, 0xffffff00   // yellow, about to copy the kernel
+#define STRIPE_COPY_VERIFIED  2, 0xff00ff00   // green, copy landed, jumping
+#define STRIPE_FATAL          3, 0xffff00ff   // magenta, stopped for good
+
 VOID fb_stripe(UINT32 row, UINT32 colour)
 {
-  if (!PD_FB_STRIPES || !g_fb_base || g_fb_h < 16 * (row + 2)) return;
-  for (UINT32 y = g_fb_h - 16 * (row + 1); y < g_fb_h - 16 * row - 4; y++) {
+  if (!PD_FB_STRIPES || !g_fb_base || g_fb_h < FB_STRIPE_HEIGHT * (row + 2)) return;
+  for (UINT32 y = g_fb_h - FB_STRIPE_HEIGHT * (row + 1);
+       y < g_fb_h - FB_STRIPE_HEIGHT * row - FB_STRIPE_GAP; y++) {
     volatile UINT32 *line = (volatile UINT32 *)(UINTN)(g_fb_base + (UINT64)y * g_fb_pitch);
     for (UINT32 x = 0; x < g_fb_w; x++) line[x] = colour;
   }
 }
 #endif
-static VOID   *g_jump_stack;
-static UINT64  g_copy_src;
-static UINT64  g_copy_dst;
-static UINT64  g_copy_bytes;
 
+// TRUE when the command line already has an rd= word
 static BOOLEAN boot_args_has_rd(const CHAR8 *args) {
   if (!args)
     return FALSE;
@@ -55,16 +105,17 @@ static VOID boot_keys_apply(AppContext *ctx, CONST CHAR8 **cmdline, BOOLEAN *own
 
   if (ST == NULL || ST->ConIn == NULL)
     return;
-  for (i = 0; i < 25; i++) {
+  for (i = 0; i < BOOT_KEY_POLLS; i++) {
     while (!EFI_ERROR(uefi_call_wrapper(ST->ConIn->ReadKeyStroke, 2, ST->ConIn, &key))) {
       if (key.UnicodeChar == L'v' || key.UnicodeChar == L'V')
         verbose = TRUE;
       if (key.UnicodeChar == L's' || key.UnicodeChar == L'S')
         single = TRUE;
     }
-    uefi_call_wrapper(ctx->bs->Stall, 1, 20000);
+    uefi_call_wrapper(ctx->bs->Stall, 1, BOOT_KEY_POLL_US);
   }
 
+  // a flag the command line already has is not added twice
   verbose = verbose && !boot_cmdline_has_flag(*cmdline, (const CHAR8 *)"-v");
   single = single && !boot_cmdline_has_flag(*cmdline, (const CHAR8 *)"-s");
   if (!verbose && !single)
@@ -90,6 +141,8 @@ static VOID boot_keys_apply(AppContext *ctx, CONST CHAR8 **cmdline, BOOLEAN *own
   log_info(L"boot keys: using \"%a\"\r\n", copy);
 }
 
+// appends a space unless the command line has rd= already. unused, its call in
+// prepare_handoff is commented out until a ramdisk root works
 static EFI_STATUS append_ramdisk_boot_arg(
     AppContext *ctx, const CHAR8 **cmdline, BOOLEAN *owned) {
   const CHAR8 suffix[] = " ";
@@ -118,8 +171,9 @@ static EFI_STATUS append_ramdisk_boot_arg(
 }
 
 #if defined(__aarch64__)
-// Apple's trust caches, merged and laid out as XNU reads them from /chosen/memory-map/TrustCache.
-// Without the file the loader keeps publishing an empty static module
+// Apple's trust caches, merged and laid out as XNU reads them from /chosen/memory-map/TrustCache
+// without the file the loader keeps publishing an empty static module. only the size matters
+// here, it sets the slack below the kernel, the boot_args code copies the data later
 static VOID load_trustcache(AppContext *ctx) {
   EFI_FILE_PROTOCOL *root = NULL;
   FileBuffer file = {0};
@@ -142,12 +196,12 @@ static VOID load_trustcache(AppContext *ctx) {
 }
 #endif
 
-// in 16MB pieces, some firmware fails one read of a whole large file
+// in FILE_READ_CHUNK pieces, *done_out says how far it got
 static EFI_STATUS read_all(EFI_FILE_PROTOCOL *file, UINT8 *dst, UINTN size, UINTN *done_out) {
   EFI_STATUS status = EFI_SUCCESS;
   UINTN done = 0;
   while (done < size) {
-    UINTN chunk = size - done > 0x1000000 ? 0x1000000 : size - done;
+    UINTN chunk = size - done > FILE_READ_CHUNK ? FILE_READ_CHUNK : size - done;
     status = uefi_call_wrapper(file->Read, 3, file, &chunk, dst + done);
     if (EFI_ERROR(status) || chunk == 0)
       break;
@@ -160,21 +214,58 @@ static EFI_STATUS read_all(EFI_FILE_PROTOCOL *file, UINT8 *dst, UINTN size, UINT
 }
 
 #if defined(XNU_LOADER_HANG_WDT)
-// a long inflate under the entry stub's watchdog (kernel/arm64.c): restart its count
-static VOID ramdisk_inflate_tick(VOID) {
+// the entry stub's hang watchdog (kernel/arm64.c), identity mapped
 #if defined(XNU_LOADER_HANG_WDT_TEGRA)
-  *(volatile UINT32 *)(UINTN)(XNU_LOADER_HANG_WDT + 0x108) = 1;   // WDT0_CMD start restarts the count
+#define HANG_WDT_RESTART_REG  (XNU_LOADER_HANG_WDT + 0x108)   // WDT0_CMD, start restarts the count
 #else
-  *(volatile UINT32 *)(UINTN)(XNU_LOADER_HANG_WDT + 0x04) = 1;   // WDT_RST, identity mapped
+#define HANG_WDT_RESTART_REG  (XNU_LOADER_HANG_WDT + 0x04)    // WDT_RST
 #endif
+
+// a long inflate under that watchdog: restart its count
+static VOID ramdisk_inflate_tick(VOID) {
+  *(volatile UINT32 *)(UINTN)HANG_WDT_RESTART_REG = 1;
 }
 #define RAMDISK_INFLATE_TICK ramdisk_inflate_tick
 #else
 #define RAMDISK_INFLATE_TICK NULL
 #endif
 
+#if defined(__aarch64__)
+// arm64 xnu hands everything above topOfKernelData to the vm, so try to keep the ramdisk
+// right after the boot-info block where topOfKernelData can cover it like iboot does
+// storage stays empty when no slot is free
+static VOID ramdisk_alloc_after_bootinfo(AppContext *ctx, UINTN size, LowMemBuffer *storage) {
+  UINTN pages = (size + EFI_PAGE_SIZE - 1) >> EFI_PAGE_SHIFT;
+  for (EFI_PHYSICAL_ADDRESS at = XNU_BOOTINFO_END;
+       at < XNU_BOOTINFO_END + PLACEMENT_TRIES * XNU_L2_BLOCK_SIZE;
+       at = (at + XNU_L2_BLOCK_SIZE) & ~(XNU_L2_BLOCK_SIZE - 1)) {
+    EFI_PHYSICAL_ADDRESS try_at = at;
+    if (!EFI_ERROR(uefi_call_wrapper(ctx->bs->AllocatePages, 4,
+            AllocateAddress, EfiLoaderData, pages, &try_at))) {
+      storage->ptr = (VOID *)(UINTN)try_at;
+      storage->phys = try_at;
+      storage->size = size;
+      storage->pages = pages;
+      break;
+    }
+  }
+}
+#endif
+
+// the ramdisk's pages: after the boot-info block on arm64 if it fits, else low memory
+static EFI_STATUS ramdisk_alloc(AppContext *ctx, UINTN size, LowMemBuffer *storage) {
+#if defined(__aarch64__)
+  ramdisk_alloc_after_bootinfo(ctx, size, storage);
+  return storage->ptr ? EFI_SUCCESS
+                      : lowmem_alloc_pages(ctx, size, EfiLoaderData, storage);
+#else
+  return lowmem_alloc_pages(ctx, size, EfiLoaderData, storage);
+#endif
+}
+
 // read straight into the pages the kernel will use, a second copy of a live-media ramdisk would not fit below 4GB.
 // ramdisk.img.gz is the same image gzipped, for a boot path that can only carry a small one (an lk2nd boot image)
+// no ramdisk, or an empty one, is not an error
 static EFI_STATUS load_ramdisk(AppContext *ctx) {
   EFI_FILE_PROTOCOL *root = NULL, *file = NULL;
   LowMemBuffer storage = {0};
@@ -226,30 +317,7 @@ static EFI_STATUS load_ramdisk(AppContext *ctx) {
     return EFI_SUCCESS;
   }
 
-#if defined(__aarch64__)
-  // arm64 xnu hands everything above topOfKernelData to the vm, so keep the ramdisk
-  // right after the boot-info block where topOfKernelData can cover it like iboot does
-  {
-    UINTN pages = (size + EFI_PAGE_SIZE - 1) >> EFI_PAGE_SHIFT;
-    for (EFI_PHYSICAL_ADDRESS at = XNU_BOOTINFO_END;
-         at < XNU_BOOTINFO_END + 64ULL * XNU_L2_BLOCK_SIZE;
-         at = (at + XNU_L2_BLOCK_SIZE) & ~(XNU_L2_BLOCK_SIZE - 1)) {
-      EFI_PHYSICAL_ADDRESS try_at = at;
-      if (!EFI_ERROR(uefi_call_wrapper(ctx->bs->AllocatePages, 4,
-              AllocateAddress, EfiLoaderData, pages, &try_at))) {
-        storage.ptr = (VOID *)(UINTN)try_at;
-        storage.phys = try_at;
-        storage.size = size;
-        storage.pages = pages;
-        break;
-      }
-    }
-  }
-  status = storage.ptr ? EFI_SUCCESS
-                       : lowmem_alloc_pages(ctx, size, EfiLoaderData, &storage);
-#else
-  status = lowmem_alloc_pages(ctx, size, EfiLoaderData, &storage);
-#endif
+  status = ramdisk_alloc(ctx, size, &storage);
   if (EFI_ERROR(status)) {
     uefi_call_wrapper(file->Close, 1, file);
     if (packed)
@@ -286,6 +354,7 @@ static EFI_STATUS load_ramdisk(AppContext *ctx) {
 }
 
 #if defined(PD_ARCH_X86)
+// on the loader's own stack after ExitBootServices: copy the staged kernel into place, check it landed, jump
 static VOID finish_boot_and_jump(VOID *unused) {
   UINT64 *src64 = (UINT64 *)(UINTN)g_copy_src;
   UINT64 *dst64 = (UINT64 *)(UINTN)g_copy_dst;
@@ -301,20 +370,15 @@ static VOID finish_boot_and_jump(VOID *unused) {
   for (UINTN i = 0; i < words; i++)
     dst64[i] = src64[i];
 
-  /* Low memory can be shadowed, decoded elsewhere or simply not backed by RAM
-   * on real hardware, in which case the stores above are dropped and the kernel
-   * we jump to is whatever was already there. */
+  // on real hardware low memory can be shadowed, decoded elsewhere or unbacked
+  // then the stores above vanish and we jump into whatever was already there
   if (dst64[0] != src64[0] || dst64[words - 1] != src64[words - 1]) {
     serial_mark((CONST CHAR8 *)"FATAL kernel copy did not land");
-#if defined(PD_ARCH_X86)
-    fb_stripe(3, 0xffff00ff);
-#endif
+    fb_stripe(STRIPE_FATAL);
     for (;;) { }
   }
   serial_mark((CONST CHAR8 *)"copy verified");
-#if defined(PD_ARCH_X86)
-  fb_stripe(2, 0xff00ff00);
-#endif
+  fb_stripe(STRIPE_COPY_VERIFIED);
   serial_mark((CONST CHAR8 *)"jumping to kernel");
 
   jump_to_xnu(g_jump_entry, g_jump_args, g_jump_stack);
@@ -322,25 +386,27 @@ static VOID finish_boot_and_jump(VOID *unused) {
 #endif
 
 #if defined(__aarch64__)
+// base of the boot-info block, common.h's XNU_BOOTINFO_BASE. x86 has it at a fixed
+// address, arm64 puts it right after the kernel image (place_bootinfo_after_kernel)
 EFI_PHYSICAL_ADDRESS g_xnu_bootinfo_base;
 
-/* The kernel starts with the MMU and caches off, so its reads bypass the D-cache.
- * Anything written here that is still dirty in cache is invisible to it (under KVM
- * that showed up as firmware page tables on the exception vector page) */
+// the kernel starts with MMU and caches off, so anything still dirty in the D-cache is invisible to it
+// under KVM that showed up as firmware page tables on the exception vector page
 static VOID arm64_clean_to_poc(UINT64 base, UINT64 size) {
   UINT64 ctr, line;
 
   if (size == 0)
     return;
   __asm__ volatile("mrs %0, ctr_el0" : "=r"(ctr));
-  line = 4ULL << ((ctr >> 16) & 0xf);
+  line = 4ULL << ((ctr >> 16) & 0xf);   // CTR_EL0.DminLine is log2 of the line in words
   for (UINT64 a = base & ~(line - 1); a < base + size; a += line)
     __asm__ volatile("dc civac, %0" : : "r"(a) : "memory");
   __asm__ volatile("dsb sy" : : : "memory");
 }
 #endif
 
-
+// the guard holds the boot-info block's pages so no other allocation lands there
+// until boot_build_args, which allocates the block itself, needs them
 static EFI_STATUS ReserveBootInfoGuard(AppContext *ctx,
                                        EFI_PHYSICAL_ADDRESS *guard_base,
                                        UINTN *guard_pages) {
@@ -363,6 +429,7 @@ static EFI_STATUS ReserveBootInfoGuard(AppContext *ctx,
   return EFI_SUCCESS;
 }
 
+// a failed release leaves *guard_pages non-zero, the caller checks that
 static VOID ReleaseBootInfoGuard(AppContext *ctx,
                                  EFI_PHYSICAL_ADDRESS *guard_base,
                                  UINTN *guard_pages) {
@@ -383,11 +450,11 @@ static VOID ReleaseBootInfoGuard(AppContext *ctx,
 }
 
 #if defined(__aarch64__)
-/* XNU manages one contiguous range from physBase, so it gets the largest run
- * of RAM without firmware holes, like sunxi's /memreserve/ secure monitor */
+// XNU manages one contiguous range from physBase, so it gets the largest run
+// of RAM without firmware holes, like sunxi's /memreserve/ secure monitor
 static UINT64 g_xnu_window_lo, g_xnu_window_hi;
 
-/* The types app_detect_physical_memory_size counts as RAM */
+// the types app_detect_physical_memory_size counts as RAM
 static BOOLEAN is_ram_type(UINT32 type) {
   return type == EfiLoaderCode || type == EfiLoaderData ||
          type == EfiBootServicesCode || type == EfiBootServicesData ||
@@ -401,6 +468,7 @@ static VOID FindXnuWindow(AppContext *ctx) {
   UINT32 desc_ver = 0;
   EFI_MEMORY_DESCRIPTOR *mm = NULL;
 
+  // size query, with room for the descriptors our own pool allocation may add
   uefi_call_wrapper(ctx->bs->GetMemoryMap, 5, &map_size, mm, &key, &desc_size, &desc_ver);
   map_size += desc_size * 4;
 
@@ -421,7 +489,7 @@ static VOID FindXnuWindow(AppContext *ctx) {
     if (!is_ram_type(d->Type))
       continue;
 
-    /* The map need not be sorted: keep appending whichever RAM range starts at hi */
+    // the map need not be sorted, keep appending whichever RAM range starts at hi
     while (grew) {
       grew = FALSE;
       for (UINTN j = 0; j < n; j++) {
@@ -444,6 +512,10 @@ static VOID FindXnuWindow(AppContext *ctx) {
 }
 #endif
 
+// allocates and zeroes the pages the kernel image is laid out in
+// arm64: its final home, at virt_base's offset within an L2 block, as low in the xnu window
+// as it fits, with the trust cache slack below and room for the boot-info block above, one allocation
+// x86: staging anywhere below 2GB, copied to X86_KERNEL_PHYS after ExitBootServices
 EFI_STATUS AllocKernelMemRegion(AppContext *ctx, UINT64 span_bytes, UINT64 virt_base) {
 #if defined(__aarch64__)
   UINT64 required_rem = virt_base & (XNU_L2_BLOCK_SIZE - 1);
@@ -451,24 +523,23 @@ EFI_STATUS AllocKernelMemRegion(AppContext *ctx, UINT64 span_bytes, UINT64 virt_
 
   FindXnuWindow(ctx);
 
-  /* Start inside the window, leaving room below for the trust caches */
+  // start inside the window, leaving room below for the trust caches
   UINT64 tc_slack = ctx->trustcache_slack ? ctx->trustcache_slack : XNU_BOOTINFO_ALIGN;
   if (g_xnu_window_lo > XNU_LOADER_RAM_BASE) {
     UINT64 w = (g_xnu_window_lo + tc_slack + XNU_L2_BLOCK_SIZE - 1) & ~(XNU_L2_BLOCK_SIZE - 1);
     if (w + required_rem > first)
       first = w + required_rem;
   }
-  /* Two slacks: one below base for the trust caches,
-   * one above to keep the bootinfo block inside this allocation. */
+  // two slacks, one below base for the trust caches, one above to keep the boot-info block inside
   UINTN total_pages = (UINTN)((span_bytes +
                                (XNU_BOOTINFO_END - XNU_BOOTINFO_BASE) +
                                tc_slack + XNU_BOOTINFO_ALIGN +
                                EFI_PAGE_SIZE - 1) >> EFI_PAGE_SHIFT);
   EFI_PHYSICAL_ADDRESS base = 0;
   EFI_STATUS status = EFI_NOT_FOUND;
-  for (UINT64 try = first; try < first + 64ULL * XNU_L2_BLOCK_SIZE; try += XNU_L2_BLOCK_SIZE) {
-    /* Claim the trustcache page below the image as part of this allocation;
-     * grabbing it separately afterwards fails whenever UEFI already owns it. */
+  for (UINT64 try = first; try < first + PLACEMENT_TRIES * XNU_L2_BLOCK_SIZE; try += XNU_L2_BLOCK_SIZE) {
+    // the trust cache pages below the image are part of this allocation,
+    // grabbing them separately afterwards fails whenever UEFI already owns them
     base = try - tc_slack;
     status = uefi_call_wrapper(ctx->bs->AllocatePages, 4,
       AllocateAddress, EfiLoaderData, total_pages, &base);
@@ -494,7 +565,7 @@ EFI_STATUS AllocKernelMemRegion(AppContext *ctx, UINT64 span_bytes, UINT64 virt_
   return EFI_SUCCESS;
 #else
   (VOID)virt_base;
-  EFI_PHYSICAL_ADDRESS base = 0x7FFFFFFF;
+  EFI_PHYSICAL_ADDRESS base = X86_STAGING_MAX_ADDR;
   UINTN total_pages = (UINTN)((span_bytes + EFI_PAGE_SIZE - 1) >> EFI_PAGE_SHIFT);
 
   EFI_STATUS status = uefi_call_wrapper(ctx->bs->AllocatePages, 4,
@@ -516,25 +587,35 @@ EFI_STATUS AllocKernelMemRegion(AppContext *ctx, UINT64 span_bytes, UINT64 virt_
 #endif
 }
 
-EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st) {
+// everything one boot carries from stage to stage
+typedef struct {
   AppContext ctx;
-  FileBuffer kernel = {0};
+  EFI_HANDLE image;
+  CONST CHAR8 *cmdline;
+  BOOLEAN cmdline_owned;                   // cmdline is a pool copy to free
+  FileBuffer kernel;                       // the kernel file as read
   MachoImage image_info;
-  MachoLoadResult load_result = {0};
+  MachoLoadResult load_result;
+  EFI_PHYSICAL_ADDRESS bootinfo_guard_base;
+  UINTN bootinfo_guard_pages;
+  UINT64 entry_vmaddr;
+  VOID *host_entry;                        // the entry in the laid out image
+  BootArgsState boot_state;
+#if defined(__aarch64__)
+  arm64_boot_args *arm64_args;
+  LowMemBuffer arm64_args_buf;
+#endif
+  VOID *stack_top;                         // the kernel's first stack
+  EFI_PHYSICAL_ADDRESS mm_fixed;           // where the memory map is relocated to
+} BootRun;
+
+// boot args and boot keys come first, so a graphical boot is quiet before anything prints
+// \EFI\BOOT\boot-args.txt on any volume replaces the default
+static VOID read_boot_args(BootRun *b) {
   EFI_STATUS status;
-  EFI_PHYSICAL_ADDRESS bootinfo_guard_base = 0;
-  UINTN bootinfo_guard_pages = 0;
-
-  status = app_init(&ctx, image, st);
-  if (EFI_ERROR(status))
-    return status;
-
-  // boot args and boot keys come first, so a graphical boot is quiet before anything prints
-  CONST CHAR8 *cmdline = "-v debug=0x219 -nogzalloc_mode keepsyms=1 serial=3 gopconsole=1";
-  BOOLEAN cmdline_owned = FALSE;
   FileBuffer boot_args_file = {0};
   EFI_STATUS args_status = file_read_all_from_any_volume(
-      &ctx,
+      &b->ctx,
       L"\\EFI\\BOOT\\boot-args.txt",
       &boot_args_file,
       NULL);
@@ -542,7 +623,7 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st) {
   if (!EFI_ERROR(args_status) && boot_args_file.size > 0) {
     UINTN len = boot_args_file.size;
     CHAR8 *bytes = (CHAR8 *)boot_args_file.data;
-    /* Trim trailing CR/LF/whitespace a text editor may have left. */
+    // trim trailing CR/LF/whitespace a text editor may have left
     while (len > 0 &&
            (bytes[len - 1] == '\n' || bytes[len - 1] == '\r' ||
             bytes[len - 1] == ' '  || bytes[len - 1] == '\t'))
@@ -550,39 +631,33 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st) {
 
     if (len > 0) {
       CHAR8 *copy = NULL;
-      status = uefi_call_wrapper(ctx.bs->AllocatePool, 3, EfiLoaderData, len + 1, (VOID **)&copy);
+      status = uefi_call_wrapper(b->ctx.bs->AllocatePool, 3, EfiLoaderData, len + 1, (VOID **)&copy);
       if (!EFI_ERROR(status)) {
         CopyMem(copy, bytes, len);
         copy[len] = '\0';
-        cmdline = copy;
-        cmdline_owned = TRUE;
-        log_info(L"boot-args.txt: using \"%a\"\r\n", cmdline);
+        b->cmdline = copy;
+        b->cmdline_owned = TRUE;
+        log_info(L"boot-args.txt: using \"%a\"\r\n", b->cmdline);
       } else {
         log_error(L"boot-args.txt: AllocatePool failed (%r), using default\r\n", status);
       }
     }
-    file_free(&ctx, &boot_args_file);
+    file_free(&b->ctx, &boot_args_file);
   } else {
     log_info(L"no boot-args.txt found (%r); using default boot args\r\n", args_status);
   }
-  boot_keys_apply(&ctx, &cmdline, &cmdline_owned);
-  if (!boot_cmdline_has_flag(cmdline, (const CHAR8 *)"-v"))
+  boot_keys_apply(&b->ctx, &b->cmdline, &b->cmdline_owned);
+  if (!boot_cmdline_has_flag(b->cmdline, (const CHAR8 *)"-v"))
     log_screen_quiet();
-  boot_save_panic_log(&ctx);
+  boot_save_panic_log(&b->ctx);
+}
 
+static VOID log_platform(BootRun *b) {
   log_info(L"XNU EFI loader start\r\n");
 
 #if defined(__aarch64__)
-  /*
-   * CPU feature probe. The board's capabilities decide how the kernel must
-   * be built, and they are not documented anywhere we trust:
-   *
-   *   ID_AA64MMFR0_EL1.TGran16 [23:20] - 0 means no 16KB translation
-   *     granule, which is why this target needs a 4KB-page kernel.
-   *   ID_AA64ISAR0_EL1.SHA2 [15:12] - 0 means no SHA-256 crypto extension,
-   *     so XNU's accelerated corecrypto assembly cannot run here.
-   *   ID_AA64ISAR0_EL1.AES [7:4] and .SHA1 [11:8] likewise.
-   */
+  // TGran16 == 0 means no 16KB granule (hence a 4KB-page kernel), SHA2/SHA1/AES == 0 rule out
+  // XNU's accelerated corecrypto assembly, nothing documented about the board is trusted
   {
     UINT64 mmfr0 = 0, isar0 = 0;
     __asm__ volatile ("mrs %0, ID_AA64MMFR0_EL1" : "=r"(mmfr0));
@@ -600,288 +675,354 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st) {
   }
 #endif
 
+  // where the firmware put us, for matching addresses in a crash
   {
     EFI_LOADED_IMAGE *li = NULL;
-    if (!EFI_ERROR(app_get_loaded_image(&ctx, &li)))
+    if (!EFI_ERROR(app_get_loaded_image(&b->ctx, &li)))
       log_info(L"loader image base=0x%lx size=0x%lx\r\n",
                (UINT64)(UINTN)li->ImageBase, (UINT64)li->ImageSize);
   }
+}
 
+// \EFI\BOOT\kernel from the first volume that has it, else TFTP, parsed as Mach-O
+// the volume it came from becomes the boot volume
+static EFI_STATUS read_kernel(BootRun *b) {
+  EFI_STATUS status;
   EFI_HANDLE found_handle = NULL;
 
   status = file_read_all_from_any_volume(
-      &ctx,
+      &b->ctx,
       L"\\EFI\\BOOT\\kernel",
-      &kernel,
+      &b->kernel,
       &found_handle);
 
   if (EFI_ERROR(status)) {
     log_info(L"no local kernel file (%r); trying TFTP (netboot)\r\n", status);
-    status = file_read_all_via_tftp(&ctx, (CONST CHAR8 *)"EFI/BOOT/kernel", &kernel);
+    status = file_read_all_via_tftp(&b->ctx, (CONST CHAR8 *)"EFI/BOOT/kernel", &b->kernel);
   }
 
   if (EFI_ERROR(status)) {
     log_error(L"failed to read kernel from any volume or TFTP: %r\r\n", status);
     return status;
   }
-  ctx.boot_volume = found_handle;
+  b->ctx.boot_volume = found_handle;
 
-  log_info(L"kernel size: %lu bytes\r\n", kernel.size);
+  log_info(L"kernel size: %lu bytes\r\n", b->kernel.size);
 
-  status = macho_parse(kernel.data, kernel.size, &image_info);
+  status = macho_parse(b->kernel.data, b->kernel.size, &b->image_info);
   if (EFI_ERROR(status)) {
     log_error(L"failed to parse Mach-O: %r\r\n", status);
-    file_free(&ctx, &kernel);
+    file_free(&b->ctx, &b->kernel);
     return status;
   }
 
-  status = macho_dump(&image_info);
+  status = macho_dump(&b->image_info);
   if (EFI_ERROR(status)) {
     log_error(L"failed to dump Mach-O: %r\r\n", status);
-    file_free(&ctx, &kernel);
+    file_free(&b->ctx, &b->kernel);
     return status;
   }
-
-  {
-#ifdef KASLR_ENABLED
-    ctx.kslide = 2 * KASLR_SLIDE_GRANULE;
-    log_info(L"KASLR: fixed slide=0x%x\r\n", ctx.kslide);
-#else
-    ctx.kslide = 0;
-    log_info(L"KASLR: disabled, kslide=0\r\n");
-#endif
-  }
-
-  /* Compute vm range to derive phys_base before any allocation,
-   * matching Apple: phys_base = lo32(lowest_vmaddr) + kslide */
-  {
-    UINT64 lo = 0, hi = 0;
-    status = macho_compute_vm_range_pub(&image_info, &lo, &hi);
-    if (EFI_ERROR(status)) {
-      log_error(L"failed to compute vm range: %r\r\n", status);
-      file_free(&ctx, &kernel);
-      return status;
-    }
-    ctx.phys_base = (UINT32)lo;  /* physical is always unslid; kslide shifts VAs only */
-    log_info(L"phys_base=0x%lx kslide=0x%x span=0x%lx\r\n",
-             (UINT64)ctx.phys_base, ctx.kslide, hi - lo);
-
-  }
-
-#if !defined(__aarch64__)
-  /* x86: the boot-info block lives at a fixed low address (0x4000000);
-   * reserve it before the staging allocation can land on it. On arm64 the
-   * block is carved out of the staging region itself, after it exists. */
-  status = ReserveBootInfoGuard(&ctx, &bootinfo_guard_base, &bootinfo_guard_pages);
-  if (EFI_ERROR(status)) {
-    file_free(&ctx, &kernel);
-    return status;
-  }
-#endif
+  return EFI_SUCCESS;
+}
 
 #if defined(__aarch64__)
-  load_trustcache(&ctx);
-#endif
+// the trust cache goes in the slack just below the kernel, the boot-info block at the first
+// aligned address after it, both inside the staging allocation. the block's pages go back to
+// the firmware and are taken again at once as the boot-info guard
+static EFI_STATUS place_bootinfo_after_kernel(BootRun *b) {
+  EFI_STATUS status;
 
-  /* Allocate a high staging buffer for the kernel image. */
-  {
-    UINT64 lo2 = 0, hi2 = 0;
-    macho_compute_vm_range_pub(&image_info, &lo2, &hi2);
-    status = AllocKernelMemRegion(&ctx, hi2 - lo2, lo2);
-  }
-  if (EFI_ERROR(status)) {
-    log_error(L"AllocKernelMemRegion failed: %r\r\n", status);
-    file_free(&ctx, &kernel);
-    return status;
-  }
-  /* phys_base = staging address; post-EBS copy moves it to 0x100000 */
-  ctx.phys_base = ctx.kernel_region_base;
-
-#if defined(__aarch64__)
-  if (ctx.kernel_region_base < ctx.trustcache_slack) {
+  if (b->ctx.kernel_region_base < b->ctx.trustcache_slack) {
     log_error(L"trustcache: kernel staging address is too low\r\n");
-    file_free(&ctx, &kernel);
+    file_free(&b->ctx, &b->kernel);
     return EFI_OUT_OF_RESOURCES;
   }
-  /* Already inside the staging allocation; see AllocKernelMemRegion. */
-  ctx.trustcache_phys = ctx.kernel_region_base - ctx.trustcache_slack;
+  b->ctx.trustcache_phys = b->ctx.kernel_region_base - b->ctx.trustcache_slack;
   log_info(L"arm64 trustcache page=0x%lx (below kernel)\r\n",
-           (UINT64)ctx.trustcache_phys);
+           (UINT64)b->ctx.trustcache_phys);
 
-  g_xnu_bootinfo_base = (ctx.kernel_region_end + XNU_BOOTINFO_ALIGN - 1) &
+  g_xnu_bootinfo_base = (b->ctx.kernel_region_end + XNU_BOOTINFO_ALIGN - 1) &
                         ~(EFI_PHYSICAL_ADDRESS)(XNU_BOOTINFO_ALIGN - 1);
   log_info(L"arm64 bootinfo base=0x%lx (after kernel image)\r\n",
            (UINT64)g_xnu_bootinfo_base);
-  status = uefi_call_wrapper(ctx.bs->FreePages, 2, g_xnu_bootinfo_base,
+  status = uefi_call_wrapper(b->ctx.bs->FreePages, 2, g_xnu_bootinfo_base,
       (UINTN)((XNU_BOOTINFO_END - XNU_BOOTINFO_BASE) >> EFI_PAGE_SHIFT));
   if (EFI_ERROR(status)) {
     log_error(L"bootinfo: FreePages(0x%lx) failed: %r\r\n",
               (UINT64)g_xnu_bootinfo_base, status);
-    file_free(&ctx, &kernel);
+    file_free(&b->ctx, &b->kernel);
     return status;
   }
 
-  status = ReserveBootInfoGuard(&ctx, &bootinfo_guard_base, &bootinfo_guard_pages);
+  status = ReserveBootInfoGuard(&b->ctx, &b->bootinfo_guard_base, &b->bootinfo_guard_pages);
   if (EFI_ERROR(status)) {
-    file_free(&ctx, &kernel);
+    file_free(&b->ctx, &b->kernel);
     return status;
   }
+  return EFI_SUCCESS;
+}
 #endif
 
-  /* Single contiguous allocation at phys_base, matching Apple's model */
-  status = macho_load_segments_contiguous(&ctx, &image_info, ctx.phys_base, &load_result);
+// copy the segments in as one contiguous image, slide it if there is a slide, find the entry
+static EFI_STATUS lay_out_kernel(BootRun *b) {
+  EFI_STATUS status;
+
+  // single contiguous allocation at phys_base, matching Apple's model
+  status = macho_load_segments_contiguous(&b->ctx, &b->image_info, b->ctx.phys_base, &b->load_result);
   if (EFI_ERROR(status)) {
     log_error(L"failed to load segments: %r\r\n", status);
-    file_free(&ctx, &kernel);
+    file_free(&b->ctx, &b->kernel);
     return status;
   }
 
-  if (ctx.kslide) {
-    status = macho_apply_kaslr_slide(&image_info, &load_result, ctx.kslide);
+  if (b->ctx.kslide) {
+    status = macho_apply_kaslr_slide(&b->image_info, &b->load_result, b->ctx.kslide);
     if (EFI_ERROR(status)) {
       log_error(L"KASLR: apply slide failed: %r\r\n", status);
-      macho_unload_contiguous(&ctx, &load_result);
-      file_free(&ctx, &kernel);
+      macho_unload_contiguous(&b->ctx, &b->load_result);
+      file_free(&b->ctx, &b->kernel);
       return status;
     }
-    /* XNU rebuilds page tables from its embedded header; slide it too. */
-    status = macho_patch_header_slide(&image_info, &load_result, ctx.kslide);
+    // XNU rebuilds page tables from its embedded header, slide it too
+    status = macho_patch_header_slide(&b->image_info, &b->load_result, b->ctx.kslide);
     if (EFI_ERROR(status)) {
       log_error(L"KASLR: patch embedded header failed: %r\r\n", status);
-      macho_unload_contiguous(&ctx, &load_result);
-      file_free(&ctx, &kernel);
+      macho_unload_contiguous(&b->ctx, &b->load_result);
+      file_free(&b->ctx, &b->kernel);
       return status;
     }
   }
 
   log_info(
       L"loaded image phys_base=0x%lx vm_low=0x%lx span=0x%lx segments=%u\r\n",
-      (UINT64)load_result.host_base,
-      load_result.lowest_vmaddr,
-      load_result.image_size,
-      load_result.segment_count);
+      (UINT64)b->load_result.host_base,
+      b->load_result.lowest_vmaddr,
+      b->load_result.image_size,
+      b->load_result.segment_count);
 
-  UINT64 entry_vmaddr = 0;
-  VOID *host_entry = NULL;
-
-  status = macho_find_entry_vmaddr(&image_info, &entry_vmaddr);
+  status = macho_find_entry_vmaddr(&b->image_info, &b->entry_vmaddr);
   if (EFI_ERROR(status)) {
     log_error(L"failed to find entry vmaddr: %r\r\n", status);
-    macho_unload_contiguous(&ctx, &load_result);
-    file_free(&ctx, &kernel);
+    macho_unload_contiguous(&b->ctx, &b->load_result);
+    file_free(&b->ctx, &b->kernel);
     return status;
   }
 
-  status = macho_compute_host_entry(&load_result, entry_vmaddr, &host_entry);
+  status = macho_compute_host_entry(&b->load_result, b->entry_vmaddr, &b->host_entry);
   if (EFI_ERROR(status)) {
     log_error(L"failed to compute host entry: %r\r\n", status);
-    macho_unload_contiguous(&ctx, &load_result);
-    file_free(&ctx, &kernel);
+    macho_unload_contiguous(&b->ctx, &b->load_result);
+    file_free(&b->ctx, &b->kernel);
     return status;
   }
 
 #ifdef VERBOSE_MACHO
-  macho_log_entry_context(&image_info, entry_vmaddr);
-  macho_log_section_host_info(&image_info, &load_result, "__HIB", "__bootPT");
-  macho_dump_entry_bytes(host_entry, 32);
+  macho_log_entry_context(&b->image_info, b->entry_vmaddr);
+  macho_log_section_host_info(&b->image_info, &b->load_result, "__HIB", "__bootPT");
+  macho_dump_entry_bytes(b->host_entry, 32);
 #endif // VERBOSE_MACHO
 
-  log_info(L"entry vm=0x%lx -> host=0x%lx\r\n", entry_vmaddr, (UINT64)(UINTN)host_entry);
+  log_info(L"entry vm=0x%lx -> host=0x%lx\r\n", b->entry_vmaddr, (UINT64)(UINTN)b->host_entry);
+  return EFI_SUCCESS;
+}
 
-  status = load_ramdisk(&ctx);
+// where the kernel lands, its slide, the boot-info block and the entry point
+static EFI_STATUS place_kernel(BootRun *b) {
+  EFI_STATUS status;
+
+#ifdef KASLR_ENABLED
+  b->ctx.kslide = 2 * KASLR_SLIDE_GRANULE;
+  log_info(L"KASLR: fixed slide=0x%x\r\n", b->ctx.kslide);
+#else
+  b->ctx.kslide = 0;
+  log_info(L"KASLR: disabled, kslide=0\r\n");
+#endif
+
+  // compute the vm range for phys_base before any allocation, as Apple: lo32(lowest_vmaddr) + kslide
+  {
+    UINT64 lo = 0, hi = 0;
+    status = macho_compute_vm_range_pub(&b->image_info, &lo, &hi);
+    if (EFI_ERROR(status)) {
+      log_error(L"failed to compute vm range: %r\r\n", status);
+      file_free(&b->ctx, &b->kernel);
+      return status;
+    }
+    b->ctx.phys_base = (UINT32)lo;  // physical is always unslid, kslide shifts VAs only
+    log_info(L"phys_base=0x%lx kslide=0x%x span=0x%lx\r\n",
+             (UINT64)b->ctx.phys_base, b->ctx.kslide, hi - lo);
+  }
+
+#if !defined(__aarch64__)
+  // x86: reserve the fixed boot-info block (0x4000000) before staging can land on it
+  // arm64 carves the block out of the staging region afterwards
+  status = ReserveBootInfoGuard(&b->ctx, &b->bootinfo_guard_base, &b->bootinfo_guard_pages);
+  if (EFI_ERROR(status)) {
+    file_free(&b->ctx, &b->kernel);
+    return status;
+  }
+#endif
+
+#if defined(__aarch64__)
+  // its size sets the slack below the kernel, so it comes before the allocation
+  load_trustcache(&b->ctx);
+#endif
+
+  {
+    // the range is computed again, its status was checked above
+    UINT64 lo2 = 0, hi2 = 0;
+    macho_compute_vm_range_pub(&b->image_info, &lo2, &hi2);
+    status = AllocKernelMemRegion(&b->ctx, hi2 - lo2, lo2);
+  }
+  if (EFI_ERROR(status)) {
+    log_error(L"AllocKernelMemRegion failed: %r\r\n", status);
+    file_free(&b->ctx, &b->kernel);
+    return status;
+  }
+  // phys_base = staging address, on x86 the post-EBS copy moves it to X86_KERNEL_PHYS
+  b->ctx.phys_base = b->ctx.kernel_region_base;
+
+#if defined(__aarch64__)
+  status = place_bootinfo_after_kernel(b);
+  if (EFI_ERROR(status))
+    return status;
+#endif
+
+  return lay_out_kernel(b);
+}
+
+#if defined(__aarch64__)
+// the arm64 boot_args on top of the generic ones. XNU manages physBase (the trust cache page)
+// to physBase + memSize and believes that over the EFI map, so memSize stays clear of anything not RAM
+static EFI_STATUS build_arm64_boot_args(BootRun *b) {
+  EFI_STATUS status;
+  UINT64 arm64_phys_base = b->ctx.kernel_region_base - b->ctx.trustcache_slack;
+  UINT64 arm64_physical_mem_size =
+      (XNU_LOADER_RAM_BASE + app_detect_physical_memory_size(&b->ctx))
+      - arm64_phys_base;
+  // managed memory ends where the window does, before any firmware hole above it
+  // the detected size sums RAM around the holes below, so base + size falls short
+  if (g_xnu_window_hi > arm64_phys_base)
+    arm64_physical_mem_size = g_xnu_window_hi - arm64_phys_base;
+  status = arm64_boot_build_args(
+      &b->ctx,
+      b->cmdline,
+      b->load_result.lowest_vmaddr - b->ctx.trustcache_slack,  // virtBase
+      arm64_phys_base,                         // physBase, staging is final on arm64
+      arm64_physical_mem_size,
+      XNU_BOOTINFO_END,                        // topOfKernelData, covers the boot-info block
+      (UINT64)(UINTN)b->boot_state.device_tree,
+      b->boot_state.device_tree_size,
+      &b->arm64_args_buf,
+      &b->arm64_args);
+  if (EFI_ERROR(status)) {
+    log_error(L"failed to build arm64 boot_args: %r\r\n", status);
+    return status;
+  }
+  // QEMU's ramfb sits at the top of RAM and XNU sizes managed pages from physBase/memSize
+  // end managed memory at the framebuffer so IOMemoryDescriptor never treats it as RAM
+  UINT64 arm64_fb_phys = b->arm64_args->Video.v_baseAddr & ~3ULL;
+  if (arm64_fb_phys > arm64_phys_base &&
+      arm64_fb_phys <
+          arm64_phys_base + arm64_physical_mem_size) {
+    arm64_physical_mem_size =
+        arm64_fb_phys - arm64_phys_base;
+    b->arm64_args->memSize = arm64_physical_mem_size;
+  }
+  b->arm64_args->memSizeActual = arm64_physical_mem_size;
+  // a ramdisk above the boot-info block must stay out of the vm's free pages
+  if (b->ctx.ramdisk_size != 0 && b->ctx.ramdisk_phys >= XNU_BOOTINFO_END &&
+      b->ctx.ramdisk_phys + b->ctx.ramdisk_size <= arm64_phys_base + arm64_physical_mem_size) {
+    b->arm64_args->topOfKernelData =
+        (b->ctx.ramdisk_phys + b->ctx.ramdisk_size + XNU_BOOTINFO_ALIGN - 1) & ~(XNU_BOOTINFO_ALIGN - 1);
+  }
+  return EFI_SUCCESS;
+}
+#endif
+
+#ifdef VERBOSE_BOOT
+// the handoff values, the last chance to log them before ExitBootServices
+static VOID log_handoff(BootRun *b) {
+  log_info(L"[D] before exit_boot_services\r\n");
+#if defined(__aarch64__)
+  log_info(L"boot_args phys = 0x%lx\r\n", (UINT64)(UINTN)b->arm64_args);
+  log_info(L"handoff entry_vmaddr=0x%lx host_entry=0x%lx phys_entry=0x%lx\r\n",
+           b->entry_vmaddr, (UINT64)(UINTN)b->host_entry, (UINT64)(UINTN)b->host_entry);
+  log_info(L"handoff phys_real=0x%lx vm_base=0x%lx\r\n",
+           (UINT64)b->ctx.kernel_region_base, b->load_result.lowest_vmaddr);
+  log_info(L"handoff physBase=0x%lx topOfKernelData=0x%lx\r\n",
+           b->arm64_args->physBase, b->arm64_args->topOfKernelData);
+#else
+  log_info(L"boot_args phys = 0x%lx\r\n", (UINT64)(UINTN)b->boot_state.args);
+  {
+    UINT64 handoff_phys_real = X86_KERNEL_PHYS + b->ctx.kslide;
+    INT64 handoff_vm_slide = (INT64)handoff_phys_real -
+                             (INT64)b->load_result.lowest_vmaddr;
+    UINT64 handoff_phys_entry = (UINT64)((INT64)b->entry_vmaddr +
+                                         handoff_vm_slide);
+    log_info(L"handoff entry_vmaddr=0x%lx host_entry=0x%lx phys_entry=0x%lx\r\n",
+             b->entry_vmaddr, (UINT64)(UINTN)b->host_entry, handoff_phys_entry);
+    log_info(L"handoff phys_real=0x%lx vm_base=0x%lx kslide=0x%x\r\n",
+             handoff_phys_real, b->load_result.lowest_vmaddr, b->ctx.kslide);
+    log_info(L"handoff kaddr=0x%lx ksize=0x%x\r\n",
+             handoff_phys_real, b->boot_state.args->ksize);
+  }
+#endif
+  log_info(L"stack_top = 0x%lx\r\n",      (UINT64)(UINTN)b->stack_top);
+  log_info(L"entry     = 0x%lx\r\n",      (UINT64)(UINTN)b->host_entry);
+}
+#endif // VERBOSE_BOOT
+
+// everything the kernel is handed: the ramdisk, the memory map, boot args, a stack and the logo
+static EFI_STATUS prepare_handoff(BootRun *b) {
+  EFI_STATUS status;
+
+  status = load_ramdisk(&b->ctx);
   if (EFI_ERROR(status))
     return status;
 
-  BootArgsState boot_state = {0};
-
-  ReleaseBootInfoGuard(&ctx, &bootinfo_guard_base, &bootinfo_guard_pages);
-  if (bootinfo_guard_pages != 0) {
-    file_free(&ctx, &kernel);
+  // boot_build_args allocates the boot-info block itself, so the guard comes off first
+  ReleaseBootInfoGuard(&b->ctx, &b->bootinfo_guard_base, &b->bootinfo_guard_pages);
+  if (b->bootinfo_guard_pages != 0) {
+    file_free(&b->ctx, &b->kernel);
     return EFI_DEVICE_ERROR;
   }
 
-  status = boot_collect_memory_map(&ctx, &boot_state);
+  status = boot_collect_memory_map(&b->ctx, &b->boot_state);
   if (EFI_ERROR(status)) {
     log_error(L"failed to collect memory map: %r\r\n", status);
     return status;
   }
 
-
   // disabled until things work right
-  //if (ctx.ramdisk_size != 0) {
-  //  status = append_ramdisk_boot_arg(&ctx, &cmdline, &cmdline_owned);
+  //if (b->ctx.ramdisk_size != 0) {
+  //  status = append_ramdisk_boot_arg(&b->ctx, &b->cmdline, &b->cmdline_owned);
   //  if (EFI_ERROR(status)) {
   //    log_error(L"failed to append rd=md0: %r\r\n", status);
   //    return status;
   //  }
   //}
 
-  status = boot_build_args(&ctx, cmdline, &load_result, &boot_state);
+  status = boot_build_args(&b->ctx, b->cmdline, &b->load_result, &b->boot_state);
   if (EFI_ERROR(status)) {
     log_error(L"failed to build boot_args: %r\r\n", status);
     return status;
   }
 
 #if defined(__aarch64__)
-  LowMemBuffer arm64_args_buf = {0};
-  arm64_boot_args *arm64_args = NULL;
-  {
-    UINT64 arm64_phys_base = ctx.kernel_region_base - ctx.trustcache_slack;
-    UINT64 arm64_physical_mem_size =
-        (XNU_LOADER_RAM_BASE + app_detect_physical_memory_size(&ctx))
-        - arm64_phys_base;
-    /* Managed memory ends where the window does, before any firmware hole above it. The
-     * detected size sums RAM around the holes below, so base + size falls short of the end */
-    if (g_xnu_window_hi > arm64_phys_base)
-      arm64_physical_mem_size = g_xnu_window_hi - arm64_phys_base;
-    status = arm64_boot_build_args(
-        &ctx,
-        cmdline,
-        load_result.lowest_vmaddr - ctx.trustcache_slack,  /* virtBase */
-        arm64_phys_base,                         /* physBase - staging IS final for arm64 */
-        arm64_physical_mem_size,
-        XNU_BOOTINFO_END,                        /* topOfKernelData: covers boot-info block */
-        (UINT64)(UINTN)boot_state.device_tree,
-        boot_state.device_tree_size,
-        &arm64_args_buf,
-        &arm64_args);
-    if (EFI_ERROR(status)) {
-      log_error(L"failed to build arm64 boot_args: %r\r\n", status);
-      return status;
-    }
-    /*
-     * QEMU's ramfb is allocated from the top of system RAM. XNU derives its
-     * managed-page aperture from physBase/memSize rather than the EFI memory
-     * map, so including the framebuffer there makes later IOMemoryDescriptor
-     * mappings treat device memory as managed RAM. End managed memory at the
-     * framebuffer when firmware placed it inside that aperture.
-     */
-    UINT64 arm64_fb_phys = arm64_args->Video.v_baseAddr & ~3ULL;
-    if (arm64_fb_phys > arm64_phys_base &&
-        arm64_fb_phys <
-            arm64_phys_base + arm64_physical_mem_size) {
-      arm64_physical_mem_size =
-          arm64_fb_phys - arm64_phys_base;
-      arm64_args->memSize = arm64_physical_mem_size;
-    }
-    arm64_args->memSizeActual = arm64_physical_mem_size;
-    // a ramdisk above the boot-info block must stay out of the vm's free pages
-    if (ctx.ramdisk_size != 0 && ctx.ramdisk_phys >= XNU_BOOTINFO_END &&
-        ctx.ramdisk_phys + ctx.ramdisk_size <= arm64_phys_base + arm64_physical_mem_size) {
-      arm64_args->topOfKernelData =
-          (ctx.ramdisk_phys + ctx.ramdisk_size + XNU_BOOTINFO_ALIGN - 1) & ~(XNU_BOOTINFO_ALIGN - 1);
-    }
-  }
+  status = build_arm64_boot_args(b);
+  if (EFI_ERROR(status))
+    return status;
 #endif
 
-  if (cmdline_owned)
-    app_free_pool(&ctx, (VOID *)(UINTN)cmdline);
+  // boot_args has its own copy of the command line by now
+  if (b->cmdline_owned)
+    app_free_pool(&b->ctx, (VOID *)(UINTN)b->cmdline);
 
-  EFI_PHYSICAL_ADDRESS stack_base = 0xFFFFFFFFULL;
-  UINTN stack_pages = 16;
+  EFI_PHYSICAL_ADDRESS stack_base = KERNEL_STACK_MAX_ADDR;
+  UINTN stack_pages = KERNEL_STACK_PAGES;
 
   status = uefi_call_wrapper(
-      ctx.bs->AllocatePages, 4,
+      b->ctx.bs->AllocatePages, 4,
       AllocateMaxAddress,
       EfiLoaderData,
       stack_pages,
@@ -891,75 +1032,54 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st) {
     return status;
   }
 
-  VOID *stack_top = (VOID *)((UINT8 *)(UINTN)stack_base +
-                             (stack_pages << EFI_PAGE_SHIFT) - 16);
+  b->stack_top = (VOID *)((UINT8 *)(UINTN)stack_base +
+                          (stack_pages << EFI_PAGE_SHIFT) - KERNEL_STACK_TOP_PAD);
 
 #ifdef VERBOSE_BOOT
 #if defined(__aarch64__)
-  arm64_boot_log_args(arm64_args);
+  arm64_boot_log_args(b->arm64_args);
 #else
-  boot_log_args(&boot_state);
+  boot_log_args(&b->boot_state);
 #endif
 #endif // VERBOSE_BOOT
 
-  /* Reserve pages in the boot-info block (phys >= 0x100000) for the post-EBS
-   * memory map relocation, so the map XNU walks survives pmap_lowmem_finalize
-   * (see common.h XNU_BOOTINFO_BASE). 16 pages = 64KB, ample for the map. */
-  EFI_PHYSICAL_ADDRESS mm_fixed = XNU_MEMMAP_PHYS;
-  status = uefi_call_wrapper(ctx.bs->AllocatePages, 4,
-      AllocateAddress, EfiLoaderData, 16, &mm_fixed);
+  // 16 pages (64KB) of the boot-info block (>= 0x100000) for the relocated memory map
+  // so the map XNU walks survives pmap_lowmem_finalize (see XNU_BOOTINFO_BASE)
+  b->mm_fixed = XNU_MEMMAP_PHYS;
+  status = uefi_call_wrapper(b->ctx.bs->AllocatePages, 4,
+      AllocateAddress, EfiLoaderData, MEMMAP_RESERVED_PAGES, &b->mm_fixed);
   if (EFI_ERROR(status)) {
     log_error(L"reloc: failed to alloc mmap pages: %r\r\n", status);
     return status;
   }
 
 #ifdef VERBOSE_BOOT
-  log_info(L"[D] before exit_boot_services\r\n");
-#if defined(__aarch64__)
-  log_info(L"boot_args phys = 0x%lx\r\n", (UINT64)(UINTN)arm64_args);
-  log_info(L"handoff entry_vmaddr=0x%lx host_entry=0x%lx phys_entry=0x%lx\r\n",
-           entry_vmaddr, (UINT64)(UINTN)host_entry, (UINT64)(UINTN)host_entry);
-  log_info(L"handoff phys_real=0x%lx vm_base=0x%lx\r\n",
-           (UINT64)ctx.kernel_region_base, load_result.lowest_vmaddr);
-  log_info(L"handoff physBase=0x%lx topOfKernelData=0x%lx\r\n",
-           arm64_args->physBase, arm64_args->topOfKernelData);
-#else
-  log_info(L"boot_args phys = 0x%lx\r\n", (UINT64)(UINTN)boot_state.args);
-  {
-    UINT64 handoff_phys_real = 0x100000ULL + ctx.kslide;
-    INT64 handoff_vm_slide = (INT64)handoff_phys_real -
-                             (INT64)load_result.lowest_vmaddr;
-    UINT64 handoff_phys_entry = (UINT64)((INT64)entry_vmaddr +
-                                         handoff_vm_slide);
-    log_info(L"handoff entry_vmaddr=0x%lx host_entry=0x%lx phys_entry=0x%lx\r\n",
-             entry_vmaddr, (UINT64)(UINTN)host_entry, handoff_phys_entry);
-    log_info(L"handoff phys_real=0x%lx vm_base=0x%lx kslide=0x%x\r\n",
-             handoff_phys_real, load_result.lowest_vmaddr, ctx.kslide);
-    log_info(L"handoff kaddr=0x%lx ksize=0x%x\r\n",
-             handoff_phys_real, boot_state.args->ksize);
-  }
+  log_handoff(b);
 #endif
-  log_info(L"stack_top = 0x%lx\r\n",      (UINT64)(UINTN)stack_top);
-  log_info(L"entry     = 0x%lx\r\n",      (UINT64)(UINTN)host_entry);
-#endif // VERBOSE_BOOT
 
 #if !defined(__aarch64__) && !defined(__riscv)
   // last thing before the handoff, so no later log line lands on the boot screen
-  boot_draw_logo(boot_state.args);
+  boot_draw_logo(b->boot_state.args);
 #if defined(PD_ARCH_X86)
   // the stripes are a verbose boot's, a normal boot keeps the logo clean
-  if (boot_state.args->Video.v_depth == 32 &&
-      boot_cmdline_has_flag((const CHAR8 *)boot_state.args->CommandLine, (const CHAR8 *)"-v")) {
-    g_fb_base = boot_state.args->Video.v_baseAddr & ~3ULL;
-    g_fb_pitch = boot_state.args->Video.v_rowBytes;
-    g_fb_w = boot_state.args->Video.v_width;
-    g_fb_h = boot_state.args->Video.v_height;
+  if (b->boot_state.args->Video.v_depth == 32 &&
+      boot_cmdline_has_flag((const CHAR8 *)b->boot_state.args->CommandLine, (const CHAR8 *)"-v")) {
+    g_fb_base = b->boot_state.args->Video.v_baseAddr & ~3ULL;
+    g_fb_pitch = b->boot_state.args->Video.v_rowBytes;
+    g_fb_w = b->boot_state.args->Video.v_width;
+    g_fb_h = b->boot_state.args->Video.v_height;
   }
 #endif
 #endif
 
-  /* No logging after this point */
-  status = exit_boot_services_retry(&ctx, image, &boot_state);
+  return EFI_SUCCESS;
+}
+
+static EFI_STATUS leave_firmware(BootRun *b) {
+  EFI_STATUS status;
+
+  // no logging after this point
+  status = exit_boot_services_retry(&b->ctx, b->image, &b->boot_state);
   if (EFI_ERROR(status)) {
     log_error(L"ExitBootServices failed: %r\r\n", status);
     return status;
@@ -967,194 +1087,208 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st) {
 
   serial_mark((CONST CHAR8 *)"exit_boot_services returned");
 #if defined(PD_ARCH_X86)
-  fb_stripe(0, 0xffff0000);
+  fb_stripe(STRIPE_EBS_RETURNED);
 #endif
 
-#if defined(PD_ARCH_X86)
-  /* Copy staged kernel image to its SLID physical base (0x100000 + kslide).
-   * boot.efi physically relocates the whole image: each segment goes to
-   * (vmaddr + kslide) & 0x3FFFFFFF, and the local relocs (base = __HIB) patch
-   * every absolute reference by += kslide -- including pstart's own immediates
-   * (mov cr3, 0x106000 -> 0x506000; ljmp 0x10105c -> 0x50105c) so the
-   * bootstrap runs correctly at the slid physical location.
-   * XNU's i386_vm_init derives vm_kernel_slide = kaddr - 0x100000 and panics
-   * ("inconsistent slide") unless it equals boot_args->kslide, so kaddr MUST
-   * be the slid base too.
-   * OVMF's memory (0x800000-0x1780000) is now reclaimed as conventional. */
-  UINT64 phys_real  = 0x100000ULL + ctx.kslide;
+  return EFI_SUCCESS;
+}
 
-  /* kaddr = slid physical base so vm_kernel_slide == kslide; entry runs at
-   * the slid low-identity physical (pstart immediates were relocated). */
-  UINT64 vm_base = load_result.lowest_vmaddr;
-  INT64  vm_slide = (INT64)phys_real - (INT64)vm_base;
-
-  VOID *phys_entry = (VOID *)(UINTN)((INT64)entry_vmaddr + vm_slide);
-
-  boot_state.args->kaddr = (UINT32)phys_real;
-  boot_state.args->kslide = ctx.kslide;
-#else
-  /*
-   * Arm64 doesn't need any of that: the kernel is already sitting exactly
-   * where we staged it (ctx.kernel_region_base), and host_entry (computed
-   * earlier via macho_compute_host_entry, before this function ever
-   * touched phys_entry) is already the correct physical entry address in
-   * that same staging region.
-   */
-  UINT64 vm_base = load_result.lowest_vmaddr;
-  UINT64 phys_real = ctx.kernel_region_base;
-  VOID *phys_entry = host_entry;
-#endif
-
-  /*
-   * Kernel collection (KC) support. kc-builder converts the kernel's own
-   * mach_header_64 in place into the top-level MH_FILESET header (appending
-   * LC_FILESET_ENTRY/LC_DYLD_CHAINED_FIXUPS onto its existing load command
-   * list, reusing its existing LC_SEGMENT_64 entries) and sets
-   * MH_DYLIB_IN_CACHE (so XNU's kernel_mach_header_is_in_fileset() is true).
-   * kc_mh is therefore the exact same object as the kernel's own header,
-   * which lives at the start of whichever segment has fileoff==0 (__TEXT --
-   * NOT necessarily the lowest-vmaddr segment: here __HIB sits at a lower
-   * vmaddr than __TEXT despite coming later in the file, so phys_real/
-   * vm_base, which track the lowest vmaddr, point at the wrong segment for
-   * this). An earlier revision appended a synthetic "__KCHDR" wrapper
-   * elsewhere, which broke kernel_collection_slide()'s internal slide
-   * computation: see kc-tools/src/fileset.c's top-of-file comment for the
-   * full story. XNU rebases the KC in i386_init IFF boot_args->KC_hdrs_vaddr
-   * is set (Version>=2, Revision>=1 already set). We must NOT run our own
-   * KASLR reloc pass for a KC (already skipped at kslide==0).
-   */
-  if (image_info.header->flags & 0x80000000u /* MH_DYLIB_IN_CACHE */) {
-    for (UINT32 si = 0; si < load_result.segment_count; si++) {
-      if (load_result.segments[si].fileoff == 0) {
-        /* Same uniform vmaddr->physical delta the loader used for every
-         * segment (phys_real is anchored to vm_base = lowest vmaddr). */
-        boot_state.args->KC_hdrs_vaddr =
-            phys_real + (load_result.segments[si].vmaddr - vm_base);
+// kc-builder turns the kernel's own header into the MH_FILESET header and sets MH_DYLIB_IN_CACHE,
+// so the KC header is the fileoff 0 segment (__TEXT). __HIB sits lower in vmaddr, so phys_real/vm_base
+// point elsewhere, see kc-tools/src/fileset.c. XNU rebases the KC in i386_init only when
+// KC_hdrs_vaddr is set, and no KASLR reloc pass may run on a KC (kslide is 0)
+static VOID set_kc_header(BootRun *b, UINT64 phys_real, UINT64 vm_base) {
+  if (b->image_info.header->flags & MH_DYLIB_IN_CACHE) {
+    for (UINT32 si = 0; si < b->load_result.segment_count; si++) {
+      if (b->load_result.segments[si].fileoff == 0) {
+        // same vmaddr->physical delta the loader used for every segment (anchored to the lowest vmaddr)
+        b->boot_state.args->KC_hdrs_vaddr =
+            phys_real + (b->load_result.segments[si].vmaddr - vm_base);
         break;
       }
     }
-    /* NO log_info here: this runs post-ExitBootServices, ConOut is dead. */
+  }
+}
+
+// relocate the memory map to mm_fixed, loader and boot services memory become free,
+// and same-type neighbours are coalesced to stay within XNU's zone limit
+static VOID relocate_memory_map(BootRun *b) {
+  UINT8 *src = (UINT8 *)(UINTN)b->boot_state.args->MemoryMap;
+  UINT8 *dst = (UINT8 *)(UINTN)b->mm_fixed;
+  UINTN sz = (UINTN)b->boot_state.args->MemoryMapSize;
+  UINTN dsz = (UINTN)b->boot_state.args->MemoryMapDescriptorSize;
+
+  for (UINTN wi = 0; wi < (sz + 7) / 8; wi++)
+    ((UINT64 *)dst)[wi] = ((UINT64 *)src)[wi];
+
+  UINTN n = sz / dsz;
+  for (UINTN i = 0; i < n; i++) {
+    EFI_MEMORY_DESCRIPTOR *d = (EFI_MEMORY_DESCRIPTOR *)(dst + i * dsz);
+    if (d->Type == EfiLoaderCode     ||
+        d->Type == EfiLoaderData     ||
+        d->Type == EfiBootServicesCode ||
+        d->Type == EfiBootServicesData)
+      d->Type = EfiConventionalMemory;
   }
 
-  /* Relocate the EFI memory map to mm_fixed and coalesce adjacent
-   * same-type descriptors to keep entry count within XNU's zone limit. */
-  {
-    UINT8 *src = (UINT8 *)(UINTN)boot_state.args->MemoryMap;
-    UINT8 *dst = (UINT8 *)(UINTN)mm_fixed;
-    UINTN sz = (UINTN)boot_state.args->MemoryMapSize;
-    UINTN dsz = (UINTN)boot_state.args->MemoryMapDescriptorSize;
+  serial_trace((CONST CHAR8 *)"mmap src   ", (UINT64)(UINTN)src);
+  serial_trace((CONST CHAR8 *)"mmap dst   ", (UINT64)b->mm_fixed);
+  serial_trace((CONST CHAR8 *)"mmap bytes ", (UINT64)sz);
+  serial_trace((CONST CHAR8 *)"mmap dsz   ", (UINT64)dsz);
+  serial_trace((CONST CHAR8 *)"mmap in    ", (UINT64)n);
 
-    for (UINTN wi = 0; wi < (sz + 7) / 8; wi++)
-      ((UINT64 *)dst)[wi] = ((UINT64 *)src)[wi];
-
-    UINTN n = sz / dsz;
-    for (UINTN i = 0; i < n; i++) {
-      EFI_MEMORY_DESCRIPTOR *d = (EFI_MEMORY_DESCRIPTOR *)(dst + i * dsz);
-      if (d->Type == EfiLoaderCode     ||
-          d->Type == EfiLoaderData     ||
-          d->Type == EfiBootServicesCode ||
-          d->Type == EfiBootServicesData)
-        d->Type = EfiConventionalMemory;
-    }
-
-    serial_trace((CONST CHAR8 *)"mmap src   ", (UINT64)(UINTN)src);
-    serial_trace((CONST CHAR8 *)"mmap dst   ", (UINT64)mm_fixed);
-    serial_trace((CONST CHAR8 *)"mmap bytes ", (UINT64)sz);
-    serial_trace((CONST CHAR8 *)"mmap dsz   ", (UINT64)dsz);
-    serial_trace((CONST CHAR8 *)"mmap in    ", (UINT64)n);
-
-    /* The relocated map must fit the 16 pages reserved at XNU_MEMMAP_PHYS. */
-    if (sz > 16 * EFI_PAGE_SIZE) {
-      serial_trace((CONST CHAR8 *)"FATAL mmap exceeds reserved bytes ",
-                   (UINT64)(16 * EFI_PAGE_SIZE));
-      for (;;) { }
-    }
-
-    UINTN out = 0;
-    for (UINTN i = 0; i < n; i++) {
-      EFI_MEMORY_DESCRIPTOR *cur  = (EFI_MEMORY_DESCRIPTOR *)(dst + i * dsz);
-      /* `out` is the next free slot, so the previously emitted descriptor is
-       * at out-1. Using `out` here made prev and cur the same pointer on every
-       * iteration (out stayed equal to i precisely because nothing ever
-       * merged), so every comparison was a descriptor against itself and the
-       * coalescing pass silently did nothing. */
-      EFI_MEMORY_DESCRIPTOR *prev =
-          out > 0 ? (EFI_MEMORY_DESCRIPTOR *)(dst + (out - 1) * dsz) : NULL;
-      if (prev != NULL &&
-          cur->Type      == prev->Type &&
-          cur->Attribute == prev->Attribute &&
-          cur->PhysicalStart ==
-              prev->PhysicalStart + (prev->NumberOfPages << EFI_PAGE_SHIFT)) {
-        prev->NumberOfPages += cur->NumberOfPages;
-      } else {
-        if (out != i) {
-          EFI_MEMORY_DESCRIPTOR *slot = (EFI_MEMORY_DESCRIPTOR *)(dst + out * dsz);
-          for (UINTN b = 0; b < dsz; b++)
-            ((UINT8 *)slot)[b] = ((UINT8 *)cur)[b];
-        }
-        out++;
-      }
-    }
-
-    serial_trace((CONST CHAR8 *)"mmap out   ", (UINT64)out);
-
-    if (out > 128)
-      serial_trace((CONST CHAR8 *)"WARNING descriptors exceed XNU limit 128, out=",
-                   (UINT64)out);
-
-    boot_state.args->MemoryMap     = (UINT32)mm_fixed;
-    boot_state.args->MemoryMapSize = (UINT32)(out * dsz);
-  }
-
-  serial_trace((CONST CHAR8 *)"boot_args  ", (UINT64)(UINTN)boot_state.args);
-  serial_trace((CONST CHAR8 *)"entry      ", (UINT64)(UINTN)phys_entry);
-  serial_trace((CONST CHAR8 *)"stack_top  ", (UINT64)(UINTN)stack_top);
-
-  g_jump_entry = phys_entry;
-#if defined(__aarch64__)
-  g_jump_args  = (UINT64)(UINTN)arm64_args;
-#else
-  g_jump_args  = (UINT64)(UINTN)boot_state.args;
-#endif
-  g_jump_stack = stack_top;
-
-#if defined(PD_ARCH_X86)
-  /* The destination is fixed at 0x100000 while the boot-info block sits at
-   * XNU_BOOTINFO_BASE, so a large enough kernel silently overwrites boot_args,
-   * the device tree and the relocated memory map - and the only symptom is an
-   * unexplained early hang. Nothing else checks this. */
-  if (phys_real + load_result.image_size > XNU_BOOTINFO_BASE) {
-    serial_trace((CONST CHAR8 *)"FATAL kernel overruns bootinfo at ",
-                 XNU_BOOTINFO_BASE);
-    fb_stripe(3, 0xffff00ff);
+  // the relocated map must fit the 16 pages reserved at XNU_MEMMAP_PHYS
+  if (sz > MEMMAP_RESERVED_PAGES * EFI_PAGE_SIZE) {
+    serial_trace((CONST CHAR8 *)"FATAL mmap exceeds reserved bytes ",
+                 (UINT64)(MEMMAP_RESERVED_PAGES * EFI_PAGE_SIZE));
     for (;;) { }
   }
 
-  g_copy_src   = ctx.kernel_region_base;
-  g_copy_dst   = phys_real;
-  g_copy_bytes = load_result.image_size;
+  UINTN out = 0;
+  for (UINTN i = 0; i < n; i++) {
+    EFI_MEMORY_DESCRIPTOR *cur  = (EFI_MEMORY_DESCRIPTOR *)(dst + i * dsz);
+    // `out` is the next free slot, so the previous descriptor is out-1
+    EFI_MEMORY_DESCRIPTOR *prev =
+        out > 0 ? (EFI_MEMORY_DESCRIPTOR *)(dst + (out - 1) * dsz) : NULL;
+    if (prev != NULL &&
+        cur->Type      == prev->Type &&
+        cur->Attribute == prev->Attribute &&
+        cur->PhysicalStart ==
+            prev->PhysicalStart + (prev->NumberOfPages << EFI_PAGE_SHIFT)) {
+      prev->NumberOfPages += cur->NumberOfPages;
+    } else {
+      if (out != i) {
+        EFI_MEMORY_DESCRIPTOR *slot = (EFI_MEMORY_DESCRIPTOR *)(dst + out * dsz);
+        for (UINTN k = 0; k < dsz; k++)
+          ((UINT8 *)slot)[k] = ((UINT8 *)cur)[k];
+      }
+      out++;
+    }
+  }
 
+  serial_trace((CONST CHAR8 *)"mmap out   ", (UINT64)out);
+
+  if (out > XNU_MEMMAP_MAX_DESCRIPTORS)
+    serial_trace((CONST CHAR8 *)"WARNING descriptors exceed XNU limit 128, out=",
+                 (UINT64)out);
+
+  b->boot_state.args->MemoryMap     = (UINT32)b->mm_fixed;
+  b->boot_state.args->MemoryMapSize = (UINT32)(out * dsz);
+}
+
+// after ExitBootServices: nothing here may use firmware services or log to ConOut
+static VOID relocate_and_jump(BootRun *b) {
+#if defined(PD_ARCH_X86)
+  // copy the staged kernel to its slid base 0x100000 + kslide, as boot.efi relocates the image
+  // the local relocs patched pstart's own immediates (mov cr3, 0x106000 -> 0x506000), so it runs there
+  // i386_vm_init panics "inconsistent slide" unless kaddr - 0x100000 equals kslide
+  UINT64 phys_real  = X86_KERNEL_PHYS + b->ctx.kslide;
+
+  UINT64 vm_base = b->load_result.lowest_vmaddr;
+  INT64  vm_slide = (INT64)phys_real - (INT64)vm_base;
+
+  VOID *phys_entry = (VOID *)(UINTN)((INT64)b->entry_vmaddr + vm_slide);
+
+  b->boot_state.args->kaddr = (UINT32)phys_real;
+  b->boot_state.args->kslide = b->ctx.kslide;
+#else
+  // arm64 needs none of that, the kernel already sits at kernel_region_base and host_entry points into it
+  UINT64 vm_base = b->load_result.lowest_vmaddr;
+  UINT64 phys_real = b->ctx.kernel_region_base;
+  VOID *phys_entry = b->host_entry;
+#endif
+
+  set_kc_header(b, phys_real, vm_base);
+  relocate_memory_map(b);
+
+  serial_trace((CONST CHAR8 *)"boot_args  ", (UINT64)(UINTN)b->boot_state.args);
+  serial_trace((CONST CHAR8 *)"entry      ", (UINT64)(UINTN)phys_entry);
+  serial_trace((CONST CHAR8 *)"stack_top  ", (UINT64)(UINTN)b->stack_top);
+
+  g_jump_entry = phys_entry;
+#if defined(__aarch64__)
+  g_jump_args  = (UINT64)(UINTN)b->arm64_args;
+#else
+  g_jump_args  = (UINT64)(UINTN)b->boot_state.args;
+#endif
+  g_jump_stack = b->stack_top;
+
+#if defined(PD_ARCH_X86)
+  // the kernel goes to 0x100000 below XNU_BOOTINFO_BASE, a big enough one overwrites boot_args, DT and map
+  // the only symptom is an early hang and nothing else checks this
+  if (phys_real + b->load_result.image_size > XNU_BOOTINFO_BASE) {
+    serial_trace((CONST CHAR8 *)"FATAL kernel overruns bootinfo at ",
+                 XNU_BOOTINFO_BASE);
+    fb_stripe(STRIPE_FATAL);
+    for (;;) { }
+  }
+
+  g_copy_src   = b->ctx.kernel_region_base;
+  g_copy_dst   = phys_real;
+  g_copy_bytes = b->load_result.image_size;
+
+  // some firmware keeps its stack in the low memory the copy overwrites
   {
     UINT64 probe = (UINT64)(UINTN)&phys_real;
     serial_trace((CONST CHAR8 *)"firmware sp", probe);
-    if (probe >= phys_real && probe < phys_real + load_result.image_size)
+    if (probe >= phys_real && probe < phys_real + b->load_result.image_size)
       serial_mark((CONST CHAR8 *)"NOTE firmware stack is inside the copy destination, switching stacks");
   }
 
-  /* Do the copy from a stack we own, clear of the destination. */
-  fb_stripe(1, 0xffffff00);
-  pd_call_on_stack(stack_top, finish_boot_and_jump, NULL);
+  // do the copy from a stack we own, clear of the destination
+  fb_stripe(STRIPE_COPY_START);
+  pd_call_on_stack(b->stack_top, finish_boot_and_jump, NULL);
 #else
-  /* Kernel image with its trust-cache page, boot-info block, and the ramdisk */
-  arm64_clean_to_poc(ctx.kernel_region_base - XNU_BOOTINFO_ALIGN,
-                     ctx.kernel_region_end - (ctx.kernel_region_base - XNU_BOOTINFO_ALIGN));
+  // kernel image with its trust-cache page, boot-info block, and the ramdisk
+  arm64_clean_to_poc(b->ctx.kernel_region_base - XNU_BOOTINFO_ALIGN,
+                     b->ctx.kernel_region_end - (b->ctx.kernel_region_base - XNU_BOOTINFO_ALIGN));
   arm64_clean_to_poc(XNU_BOOTINFO_BASE, XNU_BOOTINFO_END - XNU_BOOTINFO_BASE);
-  arm64_clean_to_poc(ctx.ramdisk_phys, ctx.ramdisk_size);
+  arm64_clean_to_poc(b->ctx.ramdisk_phys, b->ctx.ramdisk_size);
   __asm__ volatile("ic iallu; dsb ish; isb" : : : "memory");
   serial_mark((CONST CHAR8 *)"jumping to kernel");
-#if defined(PD_ARCH_X86)
-  fb_stripe(2, 0xff00ff00);
-#endif
   jump_to_xnu(g_jump_entry, g_jump_args, g_jump_stack);
 #endif
+}
+
+EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st) {
+  BootRun run;
+  BootRun *b = &run;
+  EFI_STATUS status;
+
+  // only these start zeroed, app_init clears ctx and the rest is set before use
+  b->kernel = (FileBuffer){0};
+  b->load_result = (MachoLoadResult){0};
+  b->bootinfo_guard_base = 0;
+  b->bootinfo_guard_pages = 0;
+  b->entry_vmaddr = 0;
+  b->host_entry = NULL;
+  b->boot_state = (BootArgsState){0};
+#if defined(__aarch64__)
+  b->arm64_args_buf = (LowMemBuffer){0};
+  b->arm64_args = NULL;
+#endif
+  b->image = image;
+  b->cmdline = DEFAULT_BOOT_ARGS;
+  b->cmdline_owned = FALSE;
+
+  status = app_init(&b->ctx, image, st);
+  if (EFI_ERROR(status))
+    return status;
+
+  read_boot_args(b);
+  log_platform(b);
+  status = read_kernel(b);
+  if (EFI_ERROR(status))
+    return status;
+  status = place_kernel(b);
+  if (EFI_ERROR(status))
+    return status;
+  status = prepare_handoff(b);
+  if (EFI_ERROR(status))
+    return status;
+  status = leave_firmware(b);
+  if (EFI_ERROR(status))
+    return status;
+  relocate_and_jump(b);
+  return EFI_LOAD_ERROR;
 }
