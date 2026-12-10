@@ -7,7 +7,7 @@
 void kernel_multiboot2_main(UINT64 magic, UINT64 mbi);
 void kernel_linux_main(UINT64 boot_params);
 
-/* Every entry stub lands here in long mode with its protocol's magic. */
+// every entry stub lands here in long mode with its protocol's magic
 void kernel_boot_main(UINT64 magic, UINT64 info) {
   serial_reinit();
   efiemu_exceptions_install();

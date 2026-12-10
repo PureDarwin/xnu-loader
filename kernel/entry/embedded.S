@@ -1,4 +1,4 @@
-/* An optional cpio built into the loader, used instead of the bootloader's initrd. */
+/* an optional cpio built into the loader, read before the boot loader's initrd */
 	.section .rodata.embedded_initrd, "a"
 	.globl embedded_initrd_start
 	.globl embedded_initrd_end

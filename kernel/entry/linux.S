@@ -1,6 +1,5 @@
-/*
- * Linux x86 boot protocol, 32-bit entry. This shit is EVIL
- */
+/* Linux x86 boot protocol, 32-bit entry: the boot loader may load us anywhere,
+ * so move the image to its link address before jumping into it */
 
 #define KERNEL_LINUX_MAGIC 0x584e554c /* "LUNX" */
 
@@ -12,7 +11,7 @@ linux_entry32:
   cld
   mov %esi, %ebx
 
-  /* ebp = where __kernel_start actually is. */
+  /* ebp = where __kernel_start actually is */
   call 1f
 1:
   pop %ebp
@@ -28,7 +27,7 @@ linux_entry32:
   mov %ebp, %esi
   cmp %edi, %esi
   ja 2f
-  /* Destination above the source: copy backwards in case they overlap. */
+  /* destination above the source: copy backwards in case they overlap */
   lea -1(%esi, %ecx), %esi
   lea -1(%edi, %ecx), %edi
   std
@@ -43,18 +42,16 @@ linux_entry32:
   mov $kernel_boot32, %eax
   jmp *%eax
 
-/*
- * 64-bit entry (XLF_KERNEL_64) at +0x200, where hypervisor direct boot (WSL2)
- * enters in long mode with rsi = boot_params and only the image identity-mapped.
- * Drop to 32-bit protected mode with paging off and reuse the 32-bit path.
- */
+/* 64-bit entry (XLF_KERNEL_64) at +0x200: hypervisor direct boot (WSL2) enters in long
+ * mode with rsi = boot_params and only the image identity-mapped, so drop to 32-bit
+ * protected mode with paging off and reuse the 32-bit path */
   .org 0x200
 .code64
 .global linux_entry64
 linux_entry64:
   cli
   cld
-  /* The 64-bit protocol provides no stack; use one inside the mapped image. */
+  /* the 64-bit protocol provides no stack, use one inside the mapped image */
   lea linux64_stack_top(%rip), %rsp
   lea linux64_gdt(%rip), %rax
   mov %rax, linux64_gdt_ptr+2(%rip)

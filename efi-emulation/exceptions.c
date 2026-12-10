@@ -3,7 +3,7 @@
 #include "platform.h"
 
 #if defined(__x86_64__)
-/* Frame pushed by exception_common, lowest address first. */
+// frame pushed by exception_common, lowest address first
 typedef struct {
   UINT64 r15, r14, r13, r12, r11, r10, r9, r8;
   UINT64 rdi, rsi, rbp, rbx, rdx, rcx, rax;
@@ -65,7 +65,7 @@ static void report(const char *name, UINT64 value) {
   efiemu_debug_string("\n");
 }
 
-/* Called from the vector stub with x0 = vector slot, x1 = saved x0..x30 */
+// called from the vector stub with x0 = vector slot, x1 = saved x0..x30
 void efiemu_arm64_exception(UINT64 slot, UINT64 *regs) {
   UINT64 esr, elr, far, spsr;
   __asm__ volatile("mrs %0, esr_el1" : "=r"(esr));
@@ -123,7 +123,7 @@ void efiemu_exceptions_install(void) {
     idt[i].offset_low = handler & 0xffff;
     idt[i].selector = 0x08;
     idt[i].ist = 0;
-    idt[i].type_attr = 0x8e; /* present, ring 0, interrupt gate */
+    idt[i].type_attr = 0x8e; // present, ring 0, interrupt gate
     idt[i].offset_mid = (handler >> 16) & 0xffff;
     idt[i].offset_high = handler >> 32;
     idt[i].zero = 0;

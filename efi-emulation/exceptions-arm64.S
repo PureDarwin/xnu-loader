@@ -1,5 +1,5 @@
 /* AArch64 vector table for the Linux-image entry: every slot saves x0-x30
- * and reports ESR/ELR/FAR through efiemu_arm64_exception, which never returns. */
+ * and reports ESR/ELR/FAR through efiemu_arm64_exception, which never returns */
 .macro slot n
   .balign 0x80
   sub sp, sp, #256

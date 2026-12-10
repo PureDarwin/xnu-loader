@@ -1,6 +1,5 @@
-/* arm64 Linux Image protocol: FDT -> EfiEmuBootInfo, an identity map, then
- * the EFI emulation. Runs with the MMU off until arm64_enable_mmu, so this file
- * is built with -mstrict-align (Device memory faults on unaligned access). */
+// arm64 Linux Image protocol: FDT -> EfiEmuBootInfo, an identity map, then the EFI emulation
+// MMU stays off until arm64_enable_mmu, hence -mstrict-align (Device memory faults on unaligned access)
 #include "efi_emulation.h"
 #include "serial.h"
 #include "platform.h"
@@ -25,7 +24,7 @@ static struct range ram[16], reserved[MAX_RESERVED], released[4], nomap[MAX_RESE
 static UINT32 nram, nreserved, nreleased, nnomap;
 static UINT64 fdt_initrd_start, fdt_initrd_end;
 
-/* Simple-framebuffer node from u-boot, committed at the node end */
+// simple-framebuffer node from u-boot, committed at the node end
 static struct {
   BOOLEAN compat, disabled, argb;
   UINT64 base;
@@ -47,8 +46,8 @@ static UINT64 cells(CONST UINT8 *p, UINT32 n) {
 }
 
 #if defined(XNU_LOADER_HANG_WDT) && defined(XNU_LOADER_HANG_WDT_TEGRA)
-// tegra210 WDT0 on TMR5 as Linux tegra_wdt drives it: 1 MHz ticks, reset on the 4th expiry,
-// so a 250 ms period counts seconds. PMC_SCRATCH0 bit 1 first makes the reset land in RCM
+// tegra210 WDT0 on TMR5: 1 MHz ticks, reset on the 4th expiry, so a 250 ms period counts seconds
+// PMC_SCRATCH0 bit 1, set first, makes the reset land in RCM
 #define TEGRA_TMR5_PTV       0x60
 #define TEGRA_WDT0_CFG       0x100
 #define TEGRA_WDT0_CMD       0x108
@@ -85,9 +84,9 @@ static void hang_wdt_arm(void) {
   __asm__ volatile("dsb sy" : : : "memory");
 }
 #elif defined(XNU_LOADER_HANG_WDT)
-/* A qualcomm apss watchdog (qcom,kpss-wdt layout) armed at its longest, so a hang
- * anywhere from here into early XNU ends in a warm reset and the RAM log can be
- * read. 20-bit counters on the 32.768 kHz sleep clock: 0xfffff is about 32 s. */
+// a qualcomm apss watchdog (qcom,kpss-wdt layout) armed at its longest, so a hang from here
+// into early XNU ends in a warm reset and the RAM log can be read
+// 20-bit counters on the 32.768 kHz sleep clock: 0xfffff is about 32 s
 #define WDT_RST       0x04
 #define WDT_EN        0x08
 #define WDT_BARK_TIME 0x10
@@ -107,7 +106,7 @@ static void hang_wdt_arm(void) {
 static void psci_reset(void);
 
 #if defined(XNU_LOADER_RAMLOG)
-/* bring-up bisection: -DXNU_LOADER_RESET_AT=mark_M resets right after mark M */
+// bring-up bisection: -DXNU_LOADER_RESET_AT=mark_M resets right after mark M
 #if defined(XNU_LOADER_RESET_AT)
 #define RESET_AT_STR2(x) #x
 #define RESET_AT_STR(x) RESET_AT_STR2(x)
@@ -127,7 +126,7 @@ static BOOLEAN str_eq(CONST CHAR8 *a, CONST CHAR8 *b) {
   return *a == *b;
 }
 
-/* "memory" or "memory@..." */
+// "memory" or "memory@..."
 static BOOLEAN node_is(CONST CHAR8 *name, CONST CHAR8 *want) {
   while (*want && *name == *want) {
     ++name;
@@ -136,7 +135,7 @@ static BOOLEAN node_is(CONST CHAR8 *name, CONST CHAR8 *want) {
   return !*want && (!*name || *name == '@');
 }
 
-/* True when the nul separated compatible list holds want */
+// true when the nul separated compatible list holds want
 static BOOLEAN compat_has(CONST CHAR8 *v, UINT32 len, CONST CHAR8 *want) {
   UINT32 o = 0;
   while (o < len) {
@@ -174,10 +173,9 @@ static void add_reserved(UINT64 base, UINT64 size) {
   }
 }
 
-/* A reserved-memory node marked no-map must never be mapped cacheable: on Qualcomm
- * parts a speculative fetch into a TrustZone or modem carve-out is an XPU violation,
- * and TZ goes down with it, taking PSCI and the watchdog bite along. The whole 2 MiB
- * blocks it touches are kept out of the cacheable map and out of usable memory. */
+// no-map reserved memory must never be cacheable: on Qualcomm a speculative fetch into a
+// TrustZone or modem carve-out is an XPU violation that takes TZ, PSCI and the watchdog down
+// so the whole 2 MiB blocks it touches stay out of the cacheable map and out of usable memory
 #define NOMAP_ALIGN (1ULL << 21)
 
 static void add_nomap(UINT64 base, UINT64 size) {
@@ -211,7 +209,7 @@ static void parse_fdt(UINT64 fdt) {
   CONST UINT8 *resmem_reg = NULL;
   UINT32 resmem_reg_len = 0;
   BOOLEAN resmem_nomap = FALSE;
-  /* What the node at depth 1 is */
+  // what the node at depth 1 is
   enum { N_OTHER, N_MEMORY, N_CHOSEN, N_PSCI, N_RESMEM } kind = N_OTHER;
 
   boot_info.fdt = fdt;
@@ -351,7 +349,7 @@ static void parse_fdt(UINT64 fdt) {
   }
 }
 
-/* RAM minus reserved ranges, as the usable/reserved list efi-emulation expects */
+// RAM minus reserved ranges, as the usable/reserved list efi-emulation expects
 static void build_memory_map(void) {
   for (UINT32 r = 0; r < nram; ++r) {
     UINT64 b = ram[r].base, e = ram[r].base + ram[r].size;
@@ -381,15 +379,15 @@ static void build_memory_map(void) {
   }
 }
 
-/* 4K granule, 39-bit VA: 1 GiB blocks, split into 2 MiB blocks where RAM starts.
- * RAM is Normal write-back, everything else Device-nGnRE and execute-never. */
+// 4K granule, 39-bit VA: 1 GiB blocks, split into 2 MiB blocks where RAM starts
+// RAM is Normal write-back, everything else Device-nGnRE and execute-never
 #define PT_BLOCK 1ULL
 #define PT_TABLE 3ULL
 #define PT_AF (1ULL << 10)
 #define PT_SH_INNER (3ULL << 8)
 #define PT_ATTR(n) ((UINT64)(n) << 2)
 #define PT_XN (3ULL << 53)
-#define MAIR_VALUE 0x00000000000004ff00ULL /* 0 Device-nGnRnE, 1 Normal WB, 2 Device-nGnRE */
+#define MAIR_VALUE 0x00000000000004ff00ULL // 0 Device-nGnRnE, 1 Normal WB, 2 Device-nGnRE
 
 static UINT64 l1[512] __attribute__((aligned(4096)));
 static UINT64 l2[8][512] __attribute__((aligned(4096)));
@@ -415,7 +413,7 @@ static BOOLEAN touches_nomap(UINT64 b, UINT64 e) {
   return FALSE;
 }
 
-/* cacheable: all RAM, and none of it a no-map carve-out */
+// cacheable: all RAM, and none of it a no-map carve-out
 static BOOLEAN is_normal(UINT64 b, UINT64 e) {
   return is_ram(b, e) && !touches_nomap(b, e);
 }
@@ -445,9 +443,9 @@ static void arm64_enable_mmu(void) {
   ips = mmfr0 & 7;
   if (ips > 5)
     ips = 5;
-  /* T0SZ=25, IRGN0/ORGN0 write-back, inner shareable, 4K, TTBR1 walks off */
+  // T0SZ=25, IRGN0/ORGN0 write-back, inner shareable, 4K, TTBR1 walks off
   UINT64 tcr = 25 | (1ULL << 8) | (1ULL << 10) | (3ULL << 12) | (1ULL << 23) | (ips << 32);
-  /* Written with caches off: drop any stale lines firmware left for our image */
+  // written with caches off: drop any stale lines firmware left for our image
   UINT64 ctr, line;
   __asm__ volatile("mrs %0, ctr_el0" : "=r"(ctr));
   line = 4ULL << ((ctr >> 16) & 0xf);
@@ -504,9 +502,8 @@ void kernel_arm64_main(UINT64 fdt) {
   log_ranges("reserved", reserved, nreserved);
   log_ranges("no-map", nomap, nnomap);
 
-  /* Modules come from the built-in cpio and the boot loader's initrd, in that
-   * order: an lk2nd boot image carries the kernel collection in the first and
-   * the ramdisk in the second, neither slot holding both */
+  // modules come from the built-in cpio, then the boot loader's initrd: an lk2nd boot image
+  // carries the kernel collection in the first and the ramdisk in the second
   UINT64 fdt_initrd_size = fdt_initrd_end > fdt_initrd_start ? fdt_initrd_end - fdt_initrd_start : 0;
   BOOLEAN have_initrd = FALSE;
   if (embedded_initrd_end != embedded_initrd_start) {
@@ -536,15 +533,15 @@ void kernel_arm64_main(UINT64 fdt) {
   MARK('E');
   efiemu_main(&boot_info);
 #if defined(XNU_LOADER_HANG_WDT)
-  /* nothing was booted: on a board with no console a reset beats a hang, and
-   * the ram log says why */
+  // nothing was booted: on a board with no console a reset beats a hang,
+  // and the ram log says why
   MARK('X');
   efiemu_debug_string("xnu-loader kernel: nothing booted, resetting\n");
   psci_reset();
 #endif
 }
 
-/* PSCI SYSTEM_RESET through the tree's conduit, smc when the tree has not been read */
+// PSCI SYSTEM_RESET through the tree's conduit, smc when the tree has not been read
 static void psci_reset(void) {
   register UINT64 x0 __asm__("x0") = 0x84000009ULL;
   if (efiemu_psci_conduit == 1)

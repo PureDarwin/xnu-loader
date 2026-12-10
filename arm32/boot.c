@@ -3,8 +3,8 @@
 
 void boot32_jump(uint32_t entry, uint32_t boot_args) __attribute__((noreturn));
 
-/* Console: QEMU virt's PL011 unless the FDT names a Rockchip board, whose console UART
- * is a DesignWare 8250 with 4-byte registers (THR +0x00, LSR +0x14) */
+// console: QEMU virt's PL011 unless the FDT names a Rockchip board, whose console UART
+// is a DesignWare 8250 with 4-byte registers (THR +0x00, LSR +0x14)
 static volatile uint32_t *uart = (volatile uint32_t *)0x09000000;
 
 // a board: console, watchdog, ram when u-boot's fdt has no memory node, identity
@@ -30,9 +30,9 @@ static const struct board board_rk3506_info = {
   0xff9a0818, 0xff9a0a18, (1u << 9) | (1u << 10),
 };
 
-/* Allwinner A20 (sun7i): dual Cortex-A7, dram at 0x40000000, uart0 a dw-apb-uart with
- * 32-bit registers like rockchip's, gic-400 distributor at 0x01c81000. Its watchdog is
- * the sun4i one, not the designware block the fields above drive, so leave those zero. */
+// Allwinner A20 (sun7i): dual Cortex-A7, dram at 0x40000000, uart0 a dw-apb-uart with 32-bit
+// registers like rockchip's, gic-400 distributor at 0x01c81000
+// its watchdog is the sun4i one, not the designware block the fields above drive, so those stay zero
 static const struct board board_a20_info = {
   "allwinner,sun7i-a20", "Allwinner A20 (sun7i)", "puredarwin,sun7i", "Allwinner A20",
   0x01c28000, 0, 0, 0x40000000, 0x40000000, 0x01c81000,
@@ -97,11 +97,11 @@ static void early_uart_setup(void) {
   *pb_pull1 = (*pb_pull1 & ~(3u << 14)) | (1u << 14);
   for (int i = 0; i < 100000 && !(u[5] & 0x40); i++)
     ;
-  u[3] = 0x83;  /* LCR: 8n1, divisor latch */
-  u[0] = 13;    /* 24 MHz / 16 / 115200 */
+  u[3] = 0x83;  // LCR: 8n1, divisor latch
+  u[0] = 13;    // 24 MHz / 16 / 115200
   u[1] = 0;
   u[3] = 0x03;
-  u[2] = 0x07;  /* FCR: fifos on and cleared */
+  u[2] = 0x07;  // FCR: fifos on and cleared
 }
 #else
 static int uart_8250;
@@ -146,8 +146,8 @@ void *memset(void *d, int c, size_t n) {
     *p++ = (uint8_t)c;
   return d;
 }
-/* Copies run upwards (the ramdisk slides down over itself), a word at a time when both
-   sides allow it, and restart the board's watchdog so large images finish in time */
+// copies run upwards (the ramdisk slides down over itself), a word at a time when both
+// sides allow it, and restart the board's watchdog so large images finish in time
 void *memcpy(void *d, const void *s, size_t n) {
   uint8_t *p = d;
   const uint8_t *q = s;
@@ -219,7 +219,6 @@ static uint32_t rd32(const uint8_t *p) {
   return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
 }
 
-/* Device tree facts */
 static uint32_t ram_base, ram_size, initrd_start, initrd_end;
 static char cmdline[256];
 static const uint8_t *fdt_seed;
@@ -339,7 +338,7 @@ static void parse_fdt(const uint8_t *h) {
   }
 }
 
-/* newc cpio: find a file by name */
+// newc cpio: find a file by name
 static uint32_t hex8(const uint8_t *s) {
   uint32_t v = 0;
   for (int i = 0; i < 8; ++i) {
@@ -368,7 +367,7 @@ static const uint8_t *cpio_find(const char *want, uint32_t *size) {
   return 0;
 }
 
-/* Bytes of a newc cpio at p through its trailer, 0 if p holds none */
+// bytes of a newc cpio at p through its trailer, 0 if p holds none
 static uint32_t cpio_extent(const uint8_t *p, uint32_t limit) {
   uint32_t off = 0;
   if (p[0] != '0' || p[1] != '7' || p[2] != '0' || p[3] != '7' || p[4] != '0' || p[5] != '1')
@@ -384,7 +383,7 @@ static uint32_t cpio_extent(const uint8_t *p, uint32_t limit) {
   return 0;
 }
 
-/* Flattened xnu device tree: {nprops, nchildren}, props {name[32], len, value} */
+// flattened xnu device tree: {nprops, nchildren}, props {name[32], len, value}
 struct dtbuf {
   uint8_t *p;
 };
@@ -410,7 +409,7 @@ static void dt_u32(struct dtbuf *b, const char *name, uint32_t v) {
   dt_prop(b, name, &v, 4);
 }
 
-/* 64 seed bytes for xnu's PRNG: the FDT's rng-seed/kaslr-seed mixed with the counter */
+// 64 seed bytes for xnu's PRNG: the FDT's rng-seed/kaslr-seed mixed with the counter
 static void make_seed(uint8_t *out) {
   uint32_t lo, hi;
   __asm__ volatile("mrrc p15, 0, %0, %1, c14" : "=r"(lo), "=r"(hi));
@@ -460,12 +459,12 @@ static uint32_t parse_hex(const char *s) {
     else if (c >= 'a' && c <= 'f')
       v = v << 4 | (uint32_t)(c - 'a' + 10);
     else
-      break; /* a stray character must not turn a size into garbage */
+      break; // a stray character must not turn a size into garbage
   }
   return v;
 }
 
-/* bootz: r2 = FDT. U-Boot 'go ADDR FDT [INITRD SIZE]': argc, argv, hex strings */
+// bootz passes r2 = FDT, U-Boot 'go ADDR FDT [INITRD SIZE]' passes argc, argv as hex strings
 void boot32_main(uint32_t fdt, uint32_t argc, char **argv) {
   uint32_t go_initrd = 0, go_initrd_size = 0;
   // only a rockchip u-boot enters through 'go', the pico's unless the build names one
@@ -494,8 +493,8 @@ void boot32_main(uint32_t fdt, uint32_t argc, char **argv) {
         nplain++;
       }
     }
-    /* No FDT argument (an empty ${fdtcontroladdr}): U-Boot keeps its control FDT next to
-     * its relocated self at the top of RAM, so take the first sane header up there */
+    // no FDT argument (an empty ${fdtcontroladdr}): U-Boot keeps its control FDT next to
+    // its relocated self at the top of RAM, so take the first sane header up there
     for (i = go_ram_top - 0x01000000; fdt == 0 && i < go_ram_top; i += 8) {
       const uint8_t *h = (const uint8_t *)i;
 
@@ -524,7 +523,7 @@ void boot32_main(uint32_t fdt, uint32_t argc, char **argv) {
     uart = (volatile uint32_t *)board->uart; // u-boot left it configured
     uart_8250 = 1;
   } else if (!uart_8250) {
-    uart[12] |= 0x301; /* PL011 CR: UARTEN, TXE, RXE (U-Boot leaves it on; QEMU does not) */
+    uart[12] |= 0x301; // PL011 CR: UARTEN, TXE, RXE (U-Boot leaves it on, QEMU does not)
   }
   puts("\nboot32: xnu arm32 shim\n");
   if (board) {
@@ -539,10 +538,10 @@ void boot32_main(uint32_t fdt, uint32_t argc, char **argv) {
       *(volatile uint32_t *)board->wdt_gate = board->wdt_bits << 16;
       *(volatile uint32_t *)board->wdt_srst = board->wdt_bits << 16;
     }
-    wdt[1] = 0xff;  /* TORR: TOP and TOP_INIT = 15 */
-    wdt[3] = 0x76;  /* CRR: restart the count */
-    wdt[0] = 0x1;   /* CR: enable, reset on expiry */
-    /* CRU_GLB_RST_CON: let the watchdog trigger the first global reset, leaving the PMU alone */
+    wdt[1] = 0xff;  // TORR: TOP and TOP_INIT = 15
+    wdt[3] = 0x76;  // CRR: restart the count
+    wdt[0] = 0x1;   // CR: enable, reset on expiry
+    // CRU_GLB_RST_CON: let the watchdog trigger the first global reset, leaving the PMU alone
     *(volatile uint32_t *)board->cru_glb_rst = (1u << 11) | (1u << 6) | (1u << 3);
     puts("boot32: watchdog armed\n");
   }
@@ -554,7 +553,7 @@ void boot32_main(uint32_t fdt, uint32_t argc, char **argv) {
     initrd_start = go_initrd;
     initrd_end = go_initrd + go_initrd_size;
   }
-  /* A FIT or raw payload carries the cpio 64 KB past this image's start (bootm gives no initrd) */
+  // a FIT or raw payload carries the cpio 64 KB past this image's start (bootm gives no initrd)
   if (!initrd_start) {
     extern char _start[];
     const uint8_t *p = (const uint8_t *)_start + 0x10000;
@@ -610,14 +609,14 @@ void boot32_main(uint32_t fdt, uint32_t argc, char **argv) {
   if (rd32(k) != 0xfeedface || rd32(k + 4) != 12)
     halt("kernel is not a 32-bit ARM Mach-O");
 
-  /* The kernel owns [physBase, RAM end): keep it clear of the shim and initrd. Its page
-     tables need a 4 MB (ARM_TT_L1_PT_SIZE) boundary; 64 MB boards cannot spare 32 */
+  // the kernel owns [physBase, RAM end): keep it clear of the shim and initrd
+  // its page tables need a 4 MB (ARM_TT_L1_PT_SIZE) boundary, 64 MB boards cannot spare 32
   uint32_t phys_base = ALIGN(initrd_end, board ? 0x400000u : 0x2000000u);
   uint32_t ncmds = rd32(k + 16), entry = 0, top = 0;
   const uint8_t *lc = k + 28;
 
-  /* A 64 MB board cannot hold a ramdisk twice: when the payload was loaded high enough,
-     put the kernel below it and slide the ramdisk down (copies run upwards) */
+  // a 64 MB board cannot hold a ramdisk twice: when the payload was loaded high enough,
+  // put the kernel below it and slide the ramdisk down (copies run upwards)
   uint32_t rsize = 0;
   const uint8_t *rd = cpio_find("EFI/BOOT/ramdisk.img", &rsize);
   if (board && rd) {
@@ -640,7 +639,7 @@ void boot32_main(uint32_t fdt, uint32_t argc, char **argv) {
   }
   for (uint32_t i = 0; i < ncmds; ++i) {
     uint32_t cmd = rd32(lc), size = rd32(lc + 4);
-    if (cmd == 1) { /* LC_SEGMENT */
+    if (cmd == 1) { // LC_SEGMENT
       uint32_t vm = rd32(lc + 24), vms = rd32(lc + 28), fo = rd32(lc + 32), fs = rd32(lc + 36);
       if (vms && vm >= VIRT_BASE) {
         uint8_t *dst = (uint8_t *)(phys_base + vm - VIRT_BASE);
@@ -649,7 +648,7 @@ void boot32_main(uint32_t fdt, uint32_t argc, char **argv) {
         if (vm - VIRT_BASE + vms > top)
           top = vm - VIRT_BASE + vms;
       }
-    } else if (cmd == 5) { /* LC_UNIXTHREAD: r0-r12, sp, lr, pc */
+    } else if (cmd == 5) { // LC_UNIXTHREAD: r0-r12, sp, lr, pc
       entry = rd32(lc + 16 + 15 * 4);
     }
     lc += size;
@@ -662,11 +661,11 @@ void boot32_main(uint32_t fdt, uint32_t argc, char **argv) {
   uint32_t dt_phys = ba_phys + 0x1000;
   struct dtbuf b = { (uint8_t *)dt_phys };
 
-  /* Optional root ramdisk: xnu takes /chosen/memory-map/RAMDisk as md0, and maps it
-     with ml_static_ptovirt, so it has to sit below topOfKernelData */
+  // optional root ramdisk: xnu takes /chosen/memory-map/RAMDisk as md0 and maps it
+  // with ml_static_ptovirt, so it has to sit below topOfKernelData
   uint32_t rd_phys = ALIGN(dt_phys + 0x10000, 0x4000);
-  /* With the kernel below the payload, the ramdisk slides down only as far as the end of
-     this shim's 64 KB (code, data and stack) */
+  // with the kernel below the payload, the ramdisk slides down only as far as the end of
+  // this shim's 64 KB (code, data and stack)
   extern char _start[];
   if (rd && phys_base < (uint32_t)_start && rd_phys < (uint32_t)_start + 0x10000)
     rd_phys = ALIGN((uint32_t)_start + 0x10000, 0x4000);
@@ -676,7 +675,7 @@ void boot32_main(uint32_t fdt, uint32_t argc, char **argv) {
     rsize = ALIGN(rsize, 0x1000);
   }
 
-  /* root: chosen (dram-base/size, memory-map), cpus (cpu0), defaults, options */
+  // root: chosen (dram-base/size, memory-map), cpus, defaults, options
   dt_node(&b, 4, 4);
   dt_str(&b, "name", "device-tree");
   dt_str(&b, "compatible", board ? board->dt_compat : "puredarwin,virt-a7");
@@ -716,7 +715,7 @@ void boot32_main(uint32_t fdt, uint32_t argc, char **argv) {
   uint32_t dt_len = (uint32_t)(b.p - (uint8_t *)dt_phys);
   (void)mm;
 
-  /* start.s builds its first translation table here, 16KB-aligned */
+  // start.s builds its first translation table here, 16KB-aligned
   uint32_t top_of_kernel = ALIGN(rd ? rd_phys + rsize : dt_phys + dt_len, 0x4000);
   if (dt_len > 0x10000)
     halt("device tree overlaps the ramdisk");

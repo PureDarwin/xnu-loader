@@ -1,9 +1,8 @@
 #include "efi_emulation.h"
 #include "serial.h"
 
-/* Linux x86 boot protocol: boot_params ("zero page") -> EfiEmuBootInfo. The
- * single initrd is a cpio (newc) archive whose regular files become modules,
- * e.g. EFI/BOOT/kernel and EFI/BOOT/boot-args.txt. */
+// Linux x86 boot protocol: boot_params -> EfiEmuBootInfo
+// the single initrd is a newc cpio whose regular files become modules, e.g. EFI/BOOT/kernel
 
 #define BP_SCREEN_INFO 0x000
 #define BP_ACPI_RSDP_ADDR 0x070
@@ -18,8 +17,8 @@
 #define BP_E820_TABLE 0x2d0
 #define BP_E820_MAX 128
 
-/* efi_info.efi_loader_signature from a 64-bit UEFI bootloader. */
-#define EFI_LOADER_SIGNATURE_64 0x34364c45 /* "EL64" */
+// efi_info.efi_loader_signature from a 64-bit UEFI bootloader
+#define EFI_LOADER_SIGNATURE_64 0x34364c45 // "EL64"
 
 #define VIDEO_TYPE_VLFB 0x23
 #define VIDEO_TYPE_EFI 0x70
@@ -54,7 +53,7 @@ static void parse_screen_info(CONST UINT8 *bp) {
   fb->base = base;
   fb->width = rd16(si, 0x12);
   fb->height = height;
-  /* VLFB counts line length in bytes; the EFI type already stores pixels. */
+  // VLFB counts line length in bytes, the EFI type already stores pixels
   fb->pixels_per_scanline = type == VIDEO_TYPE_VLFB ? line / 4 : line;
   fb->bits_per_pixel = 32;
   fb->red_position = rd8(si, 0x27);
@@ -62,7 +61,7 @@ static void parse_screen_info(CONST UINT8 *bp) {
   fb->valid = 1;
 }
 
-/* Copy the command line without GRUB's BOOT_IMAGE=... token. */
+// copy the command line without GRUB's BOOT_IMAGE=... token
 static void copy_cmdline(CONST CHAR8 *src) {
   UINTN out = 0;
   while (src && *src) {
@@ -116,14 +115,14 @@ void kernel_linux_main(UINT64 boot_params) {
 
   parse_screen_info(bp);
 
-  /* efi_info: systab at +4, systab_hi at +0x18. */
+  // efi_info: systab at +4, systab_hi at +0x18
   if (rd32(bp, BP_EFI_INFO) == EFI_LOADER_SIGNATURE_64)
     boot_info.efi_system_table =
         rd32(bp, BP_EFI_INFO + 4) | (UINT64)rd32(bp, BP_EFI_INFO + 0x18) << 32;
 
   UINT64 initrd = rd32(bp, BP_RAMDISK_IMAGE) | (UINT64)rd32(bp, BP_EXT_RAMDISK_IMAGE) << 32;
   UINT64 initrd_size = rd32(bp, BP_RAMDISK_SIZE) | (UINT64)rd32(bp, BP_EXT_RAMDISK_SIZE) << 32;
-  /* A built-in payload wins: hosts like WSL always pass an initrd of their own. */
+  // a built-in payload wins: hosts like WSL always pass an initrd of their own
   if (embedded_initrd_end != embedded_initrd_start) {
     initrd = (UINT64)(UINTN)embedded_initrd_start;
     initrd_size = (UINT64)(embedded_initrd_end - embedded_initrd_start);

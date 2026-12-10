@@ -1,4 +1,4 @@
-/* Stubs for CPU exceptions 0-31: push a uniform frame, call the C reporter. */
+/* stubs for CPU exceptions 0-31: push a uniform frame and call the C reporter */
 
 .macro EXCEPTION_NOERR n
 .global efiemu_exception_\n

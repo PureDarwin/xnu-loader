@@ -1,8 +1,8 @@
-/* arm64 Linux Image entry (Documentation/arch/arm64/booting.rst): x0 = FDT,
- * MMU off, at EL2 or EL1, anywhere 2 MiB-aligned. Drops to EL1, relocates the
- * position-independent image, then kernel_arm64_main builds an identity map. */
-/* Early progress marks on a 32-bit-register UART (DW 16550) the boot loader set up,
- * before the device tree is read. XNU_LOADER_MARK_UART=<phys> turns them on for any board. */
+/* arm64 Linux Image entry (Documentation/arch/arm64/booting.rst): x0 = FDT, MMU off,
+ * EL2 or EL1, anywhere 2 MiB-aligned. drops to EL1 and relocates the position-independent
+ * image, then kernel_arm64_main builds an identity map */
+/* early progress marks on a 32-bit-register UART (DW 16550) the boot loader set up, before
+ * the device tree is read. XNU_LOADER_MARK_UART=<phys> turns them on for any board */
 #if defined(XNU_LOADER_MARK_UART)
 #define MARK_UART XNU_LOADER_MARK_UART
 #elif defined(XNU_LOADER_PLATFORM_SUN50I)
@@ -10,8 +10,8 @@
 #elif defined(XNU_LOADER_PLATFORM_SG2002)
 #define MARK_UART 0x04140000
 #endif
-/* With a RAM log the marks also land in DRAM (include/ramlog.h): the last one
- * written says how far the entry got, read back after the reset. */
+/* with a RAM log the marks also land in DRAM (include/ramlog.h): the last one
+ * written says how far the entry got, read back after the reset */
 #if defined(XNU_LOADER_RAMLOG)
 #define RAMLOG_MARKS (XNU_LOADER_RAMLOG + 8 * 0x10000)
 .macro ram_mark c
@@ -77,7 +77,7 @@ primary_entry:
   cmp x0, #(2 << 2)
   b.ne at_el1
 
-  /* EL2: plain AArch64 EL1 below, timers and GICv3 system registers usable there */
+  /* EL2: plain AArch64 EL1 below, with timers and GICv3 system registers usable there */
   mov x0, #(1 << 31)
   msr hcr_el2, x0
   mrs x0, cnthctl_el2
@@ -133,7 +133,7 @@ at_el1:
   b 2b
 3:
   mark 'B'
-  /* Linked at 0: every R_AARCH64_RELATIVE slot gets the load address added */
+  /* linked at 0: every R_AARCH64_RELATIVE slot gets the load address added */
   adr x0, _start
   adrp x1, __rela_start
   add x1, x1, :lo12:__rela_start

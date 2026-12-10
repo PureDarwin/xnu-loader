@@ -1,7 +1,7 @@
 #include "efi_emulation.h"
 #include <efilib.h>
 
-/* newc cpio archive -> modules, shared by every boot protocol */
+// newc cpio archive -> modules, shared by every boot protocol
 static UINT32 hex8(CONST UINT8 *s) {
   UINT32 v = 0;
   for (UINTN i = 0; i < 8; ++i) {
@@ -37,7 +37,7 @@ void kernel_parse_cpio(EfiEmuBootInfo *info, UINT64 start, UINT64 size) {
       EfiEmuModule *m = &info->modules[info->module_count++];
       m->start = start + data;
       m->size = file_size;
-      m->name = name; /* NUL-terminated inside the archive */
+      m->name = name; // NUL-terminated inside the archive
     }
     off = (data + file_size + 3) & ~3ULL;
   }

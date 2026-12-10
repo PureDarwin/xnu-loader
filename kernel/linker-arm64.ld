@@ -1,7 +1,7 @@
 OUTPUT_FORMAT(elf64-littleaarch64)
 ENTRY(_start)
 SECTIONS {
-  /* Position independent: linked at 0 and relocated by the entry stub */
+  /* position independent: linked at 0 and relocated by the entry stub */
   . = 0;
   __kernel_start = .;
   .text.linux_entry : { KEEP(*(.text.linux_entry)) }

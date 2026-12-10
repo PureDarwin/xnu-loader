@@ -1,5 +1,5 @@
-/* EFI boot/runtime services on top of whatever a boot protocol handed us,
- * so the shared loader in src/ runs unchanged. */
+// EFI boot/runtime services on top of whatever a boot protocol handed us,
+// so the shared loader in src/ runs unchanged
 #include "efi_emulation.h"
 #include "serial.h"
 #include <efilib.h>
@@ -292,8 +292,8 @@ static VOID *find_anchor(UINTN begin, UINTN end, const CHAR8 *sig, UINTN siglen,
   }
   return NULL;
 }
-/* UEFI firmware keeps ACPI and SMBIOS outside the legacy BIOS areas; its
- * configuration table (still valid after ExitBootServices) points at them. */
+// UEFI firmware keeps ACPI and SMBIOS outside the legacy BIOS areas, its
+// configuration table (still valid after ExitBootServices) points at them
 static void firmware_config_tables(EfiEmuBootInfo *info, VOID **rsdp,
                                    VOID **sm3, VOID **sm) {
   static EFI_GUID acpi20 = ACPI_20_TABLE_GUID;
@@ -335,7 +335,7 @@ static void acpi_fix_checksum(UINT8 *table, UINTN length, UINTN offset) {
   table[offset] = (UINT8)(0 - sum);
 }
 
-/* Copy one ACPI table out of XNU's load window; returns its (new) address. */
+// copy one ACPI table out of XNU's load window, returns its new address
 static UINT64 acpi_move_table(UINT64 addr, BOOLEAN has_header) {
   if (addr == 0 || addr >= 0x100000000ULL)
     return addr;
@@ -352,11 +352,8 @@ static UINT64 acpi_move_table(UINT64 addr, BOOLEAN has_header) {
   return dst;
 }
 
-/*
- * Hyper-V (WSL2) places its ACPI tables at 1 MiB, exactly where x86 XNU is
- * copied, so the kernel would overwrite them before reading the MADT. Move any
- * table inside the window above it and repoint the RSDP, root table and FADT.
- */
+// Hyper-V (WSL2) puts ACPI at 1 MiB where x86 XNU is copied, overwriting it before the MADT is read
+// move tables in the window above it and repoint the RSDP, root table and FADT
 static void relocate_acpi_tables(UINT8 *rsdp) {
   UINT8 revision = rsdp[15];
   BOOLEAN xsdt = revision >= 2 && *(UINT32 *)(rsdp + 20) >= 36 &&
@@ -383,7 +380,7 @@ static void relocate_acpi_tables(UINT8 *rsdp) {
     }
     if (c && CompareMem(c, "FACP", 4) == 0) {
       UINT32 flen = *(UINT32 *)(c + 4);
-      /* FIRMWARE_CTRL/DSDT at 36/40; X_FIRMWARE_CTRL/X_DSDT at 132/140. */
+      // FIRMWARE_CTRL/DSDT at 36/40, X_FIRMWARE_CTRL/X_DSDT at 132/140
       for (UINTN k = 0; k < 2; ++k) {
         UINTN o32 = k ? 40 : 36, o64 = k ? 140 : 132;
         UINT64 old = flen >= o64 + 8 && *(UINT64 *)(c + o64) ? *(UINT64 *)(c + o64)
@@ -485,8 +482,8 @@ static void discover_config_tables(EfiEmuBootInfo *info) {
   system_table.ConfigurationTable = config_tables;
 }
 
-/* Sorted, with touching ranges of one type merged: every pool allocation is a
- * page run, and the loader's device tree alone makes hundreds of them */
+// sorted, with touching ranges of one type merged: every pool allocation is a
+// page run, and the loader's device tree alone makes hundreds of them
 static void sort_ranges(void) {
   for (UINTN i = 1; i < nranges; ++i) {
     EFI_MEMORY_DESCRIPTOR v = ranges[i];
@@ -553,7 +550,7 @@ static EFI_STATUS EFIAPI bs_allocate_pages(EFI_ALLOCATE_TYPE kind,
                                            EFI_PHYSICAL_ADDRESS *memory) {
   if (!memory || !pages)
     return EFI_INVALID_PARAMETER;
-  /* The BIOS handoff and XNU's x86 boot_args use 32-bit physical fields. */
+  // the BIOS handoff and XNU's x86 boot_args use 32-bit physical fields
   UINT64 limit = 0xffffffffULL;
   if (kind == AllocateMaxAddress && *memory < limit)
     limit = *memory;
@@ -577,7 +574,7 @@ static EFI_STATUS EFIAPI bs_allocate_pages(EFI_ALLOCATE_TYPE kind,
   return EFI_OUT_OF_RESOURCES;
 }
 
-/* Like UEFI, any page run inside one allocation can be freed, splitting it */
+// like UEFI, any page run inside one allocation can be freed, splitting it
 static EFI_STATUS EFIAPI bs_free_pages(EFI_PHYSICAL_ADDRESS memory,
                                        UINTN pages) {
   UINT64 end = memory + pages * PAGE_SIZE;
@@ -724,7 +721,7 @@ static EFI_STATUS EFIAPI bs_locate_handles(EFI_LOCATE_SEARCH_TYPE type,
   EFI_HANDLE found[2];
   UINTN n = 0;
   VOID *protocol = NULL;
-  /* The module volume is listed first so modules win over the disk. */
+  // the module volume is listed first so modules win over the disk
   if (!EFI_ERROR(efiemu_modfs_protocol(guid, &protocol)))
     found[n++] = efiemu_modfs_handle();
   if (!EFI_ERROR(efiemu_disk_protocol(guid, &protocol)))
@@ -766,20 +763,15 @@ static EFI_STATUS EFIAPI bs_exit(EFI_HANDLE image, UINTN key) {
   if (key != map_key)
     return EFI_INVALID_PARAMETER;
 
-  /*
-   * SeaBIOS is allowed to leave the PC interrupt hardware in its boot-time
-   * configuration. XNU installs exception vectors before it remaps the
-   * legacy IRQs, so an old IRQ0/vector-8 delivery in that window is observed
-   * as a double fault and resets the machine before the trap path can log it.
-   * UEFI firmware normally quiesces these sources as part of ExitBootServices.
-   */
+  // SeaBIOS may leave the PC interrupt hardware live, and XNU installs vectors before remapping legacy IRQs
+  // a stray IRQ0/vector 8 then double faults and resets, UEFI quiesces these in ExitBootServices
 #if defined(__x86_64__)
   io_out8(0x21, 0xff);
   io_out8(0xa1, 0xff);
   io_out8(0xa0, 0x20);
   io_out8(0x20, 0x20);
 
-  /* Disable RTC update, alarm, and periodic interrupts and clear IRQ8. */
+  // disable RTC update, alarm, and periodic interrupts and clear IRQ8
   io_out8(0x70, 0x0b);
   io_out8(0x71, (UINT8)(io_in8(0x71) & ~0x70));
   io_out8(0x70, 0x0c);
@@ -814,12 +806,8 @@ static EFI_STATUS EFIAPI bs_stall(UINTN usec) {
 }
 #else
 static EFI_STATUS EFIAPI bs_stall(UINTN usec) {
-  /*
-   * Channel 2 is not used for the scheduler tick and gives us an actual
-   * 1.193182 MHz reference clock. Do not derive Stall() from CPUID leaf
-   * 0x16: KVM does not expose that leaf for every host CPU, and the old
-   * 1 GHz fallback made the loader report a fictitious TSC frequency to XNU.
-   */
+  // PIT channel 2 is a real 1.193182 MHz reference, KVM lacks CPUID 0x16 on some hosts
+  // and the old 1 GHz fallback reported a fictitious TSC frequency to XNU
   UINT8 speaker = io_in8(0x61);
   while (usec) {
     UINTN chunk = usec > 50000 ? 50000 : usec;
@@ -828,7 +816,7 @@ static EFI_STATUS EFIAPI bs_stall(UINTN usec) {
     if (!count)
       count = 1;
 
-    /* Channel 2, lobyte/hibyte, mode 0, binary counter. */
+    // channel 2, lobyte/hibyte, mode 0, binary counter
     io_out8(0x61, (UINT8)(speaker & ~0x01));
     io_out8(0x43, 0xb0);
     io_out8(0x42, (UINT8)count);
@@ -858,8 +846,8 @@ static EFI_STATUS EFIAPI bs_crc32(VOID *data, UINTN size, UINT32 *out) {
   return EFI_SUCCESS;
 }
 
-/* The spec's semantics within config_tables: a matching GUID is replaced, or
- * removed for a NULL table, and a new one appended while there is room */
+// the spec's semantics within config_tables: a matching GUID is replaced, or
+// removed for a NULL table, and a new one appended while there is room
 static EFI_STATUS EFIAPI bs_install_config_table(EFI_GUID *guid, VOID *table) {
   if (!guid)
     return EFI_INVALID_PARAMETER;
@@ -868,10 +856,8 @@ static EFI_STATUS EFIAPI bs_install_config_table(EFI_GUID *guid, VOID *table) {
     if (CompareMem(&config_tables[i].VendorGuid, guid, sizeof(EFI_GUID)))
       continue;
     if (table) {
-      // replace
       config_tables[i].VendorTable = table;
     } else {
-      // remove
       for (; i + 1 < n; ++i)
         config_tables[i] = config_tables[i + 1];
       system_table.NumberOfTableEntries = n - 1;
@@ -882,7 +868,6 @@ static EFI_STATUS EFIAPI bs_install_config_table(EFI_GUID *guid, VOID *table) {
     return EFI_NOT_FOUND;
   if (n >= sizeof(config_tables) / sizeof(config_tables[0]))
     return EFI_OUT_OF_RESOURCES;
-  // append
   config_tables[n].VendorGuid = *guid;
   config_tables[n].VendorTable = table;
   system_table.NumberOfTableEntries = n + 1;
@@ -929,7 +914,7 @@ static EFI_STATUS EFIAPI rt_get_time(EFI_TIME *time,
                                       EFI_TIME_CAPABILITIES *capabilities) {
   if (!time)
     return EFI_INVALID_PARAMETER;
-  /* No RTC contract on this path: a fixed date keeps callers well-formed */
+  // no RTC contract on this path: a fixed date keeps callers well-formed
   SetMem(time, sizeof(*time), 0);
   time->Year = 2026;
   time->Month = 1;
@@ -1159,7 +1144,7 @@ static EFI_STATUS EFIAPI con_clear(SIMPLE_TEXT_OUTPUT_INTERFACE *self) {
   return EFI_SUCCESS;
 }
 
-/* True when [base, end) already lies inside one range of this type. */
+// true when [base, end) already lies inside one range of this type
 static BOOLEAN range_has_type(UINT64 base, UINT64 end, EFI_MEMORY_TYPE type) {
   for (UINTN i = 0; i < nranges; ++i) {
     UINT64 rb = ranges[i].PhysicalStart;
@@ -1175,7 +1160,7 @@ static void reserve_bytes(UINT64 base, UINT64 size, EFI_MEMORY_TYPE type) {
     return;
   UINT64 b = base & ~(PAGE_SIZE - 1);
   UINT64 e = (base + size + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1);
-  /* Files packed in one initrd share edge pages that are already reserved. */
+  // files packed in one initrd share edge pages that are already reserved
   if (e - b > PAGE_SIZE && range_has_type(b, b + PAGE_SIZE, type))
     b += PAGE_SIZE;
   if (e - b > PAGE_SIZE && range_has_type(e - PAGE_SIZE, e, type))
@@ -1189,8 +1174,8 @@ static void reserve_bytes(UINT64 base, UINT64 size, EFI_MEMORY_TYPE type) {
   }
 }
 
-/* x86 XNU is placed at fixed physical addresses from 1 MiB (kernel, then
- * boot-args at 0x2800000); a UEFI bootloader may have put modules there. */
+// x86 XNU is placed at fixed physical addresses from 1 MiB (kernel, then boot-args at 0x2800000)
+// a UEFI bootloader may have put modules there
 #define XNU_WINDOW_BASE 0x100000ULL
 #define XNU_WINDOW_END 0x4000000ULL
 static CHAR8 module_names[EFIEMU_MAX_MODULES][128];
@@ -1224,7 +1209,7 @@ static void relocate_module(EfiEmuModule *m) {
   if (!in_xnu_window(m->start, m->size))
     return;
   UINT64 end = m->start + m->size;
-  /* The part above the window must not become the copy's destination. */
+  // the part above the window must never become the copy's destination
   if (end > XNU_WINDOW_END)
     reserve_bytes(XNU_WINDOW_END, end - XNU_WINDOW_END, EfiLoaderData);
   UINT64 dst = allocate_above_window((m->size + PAGE_SIZE - 1) / PAGE_SIZE);
@@ -1256,17 +1241,17 @@ static void initialize_ranges(EfiEmuBootInfo *info) {
   }
   sort_ranges();
 
-  /* Page zero stays unallocatable so a null pointer never looks valid. */
+  // page zero stays unallocatable so a null pointer never looks valid
   reserve_range(0, 1, EfiReservedMemoryType);
 
-  /* XNU maps this range at the virtual address supplied to SVAM. */
+  // XNU maps this range at the virtual address supplied to SVAM
   UINT64 runtime_begin = (UINT64)(UINTN)&__kernel_start;
   UINT64 runtime_end =
       ((UINT64)(UINTN)&__kernel_end + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1);
   reserve_range(runtime_begin, (runtime_end - runtime_begin) / PAGE_SIZE,
                 EfiRuntimeServicesCode);
 
-  /* Protocol data inside XNU's window is consumed before the loader runs. */
+  // protocol data inside XNU's window is consumed before the loader runs
   if (!in_xnu_window(info->protocol_data_base, info->protocol_data_size))
     reserve_bytes(info->protocol_data_base, info->protocol_data_size,
                   EfiLoaderData);
@@ -1374,7 +1359,7 @@ void efiemu_main(EfiEmuBootInfo *info) {
   system_table.RuntimeServices = &runtime_services;
   system_table.BootServices = &boot_services;
   discover_config_tables(info);
-  /* Modules from the boot protocol first; the disk only as a fallback. */
+  // modules from the boot protocol first, the disk only as a fallback
   BOOLEAN have_modules = !EFI_ERROR(efiemu_modfs_init(info));
   if (!have_modules)
     debug_string("efi-emulation: no modules, trying the disk\n");
@@ -1387,7 +1372,7 @@ void efiemu_main(EfiEmuBootInfo *info) {
   debug_string("efi-emulation: loader returned\n");
   (void)status;
 #if defined(XNU_LOADER_HANG_WDT)
-  /* a board with no console resets from its entry code instead (kernel/arm64.c) */
+  // a board with no console resets from its entry code instead (kernel/arm64.c)
   return;
 #endif
   for (;;)

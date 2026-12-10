@@ -1,12 +1,11 @@
-/* arm32 Linux zImage entry (Documentation/arch/arm/booting.rst): r2 = FDT, MMU
- * off, SVC or HYP. Drops HYP to SVC, relocates the position-independent image
- * and calls boot32_main(fdt). */
+// arm32 Linux zImage entry (Documentation/arch/arm/booting.rst): r2 = FDT, MMU off, SVC or HYP
+// drops HYP to SVC, relocates the position-independent image and calls boot32_main(fdt)
 	.syntax unified
 	.arm
 	.arch armv7-a
 	.arch_extension virt
-	/* On the 'go' path (r7 = argc 1..15), put one character on the board's UART (left set
-	 * up by U-Boot) so a hang shows how far entry got; on the a20 on every path. Clobbers r0, r1 */
+	// on the 'go' path (r7 = argc 1..15), and on the a20 on every path, put one character on
+	// the UART U-Boot left set up so a hang shows how far entry got, clobbers r0, r1
 #if defined(XNU_LOADER_PLATFORM_A20)
 #define MARK_UART	0x01c28000	// sun7i uart0, which only bootz reaches
 #elif defined(XNU_LOADER_PLATFORM_RK3506)
@@ -38,8 +37,8 @@ _start:
 	.word	0			/* start: position independent */
 	.word	__file_size		/* end of the loaded image */
 	.word	0x04030201		/* little-endian */
-	/* +0x34: entry for U-Boot 'go', which sets the Thumb bit on this vendor U-Boot:
-	 * 'bx pc' in Thumb state lands in ARM state at +0x38 */
+	// +0x34: entry for U-Boot 'go', which sets the Thumb bit on this vendor U-Boot
+	// 'bx pc' in Thumb state lands in ARM state at +0x38
 	.thumb
 	bx	pc
 	nop
@@ -74,7 +73,7 @@ _start:
 2:
 	cpsid	aif
 	mark	'a'
-	/* 'go' leaves the D-cache on: clean and invalidate it by set/way before turning it off */
+	// 'go' leaves the D-cache on: clean and invalidate it by set/way before turning it off
 	mrc	p15, 0, r0, c1, c0, 0
 	tst	r0, #0x4
 	beq	8f
@@ -113,8 +112,8 @@ _start:
 	isb
 8:
 	mark	'b'
-	/* Set/way does not promise the data reaches RAM: clean and invalidate this image
-	 * (through the stack) by address to the point of coherency before the MMU goes off */
+	// set/way does not promise the data reaches RAM: clean and invalidate this image
+	// (through the stack) by address to the point of coherency before the MMU goes off
 	adr	r2, _start
 	ldr	r3, =__bss_end
 	add	r3, r3, r2
@@ -149,7 +148,7 @@ _start:
 	strlo	r2, [r0], #4
 	blo	3b
 	mark	'd'
-	/* Linked at 0: every R_ARM_RELATIVE slot gets the load address added */
+	// linked at 0: every R_ARM_RELATIVE slot gets the load address added
 	ldr	r0, =__rel_start
 	ldr	r1, =__rel_end
 	add	r0, r0, r10
@@ -175,7 +174,7 @@ _start:
 	b	6b
 	.ltorg
 
-/* void boot32_jump(uint32_t entry, uint32_t boot_args): MMU and caches are off */
+// void boot32_jump(uint32_t entry, uint32_t boot_args): MMU and caches are off
 	.text
 	.globl boot32_jump
 boot32_jump:

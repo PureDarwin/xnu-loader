@@ -38,7 +38,7 @@ static void parse_framebuffer(CONST UINT8 *tag) {
   }
   UINT8 bpp = tag[28];
   UINT8 type = tag[29];
-  /* Only direct RGB framebuffers can become a GOP; text mode stays serial. */
+  // only direct RGB framebuffers can become a GOP, text mode stays serial
   if (type != 1 || bpp != 32 || base == 0 || base + (UINT64)pitch * height > 0x100000000ULL)
     return;
   EfiEmuFramebuffer *fb = &boot_info.framebuffer;
@@ -107,7 +107,7 @@ void kernel_multiboot2_main(UINT64 magic, UINT64 mbi) {
       break;
     case MB2_TAG_ACPI_OLD:
     case MB2_TAG_ACPI_NEW:
-      /* The new (v2) RSDP wins when both are present. */
+      // the new (v2) RSDP wins when both are present
       if (!boot_info.rsdp || tag->type == MB2_TAG_ACPI_NEW) {
         boot_info.rsdp = (VOID *)(body + 8);
         boot_info.rsdp_length = tag->size - 8;

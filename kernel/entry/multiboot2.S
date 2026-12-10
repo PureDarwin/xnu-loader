@@ -10,7 +10,7 @@ mb2_header:
   .long mb2_header_end - mb2_header
   .long -(MB2_HEADER_MAGIC + MB2_ARCH_I386 + (mb2_header_end - mb2_header))
 
-  /* Framebuffer request (optional: GRUB may still boot us in text mode). */
+  /* framebuffer request, optional: GRUB may still boot us in text mode */
   .align 8
   .word 5
   .word 1
@@ -34,12 +34,12 @@ _start:
   mov %eax, %edi
   mov %ebx, %esi
 
-/* EDI = protocol magic, ESI = protocol info; checked in kernel_boot_main. */
+/* edi = protocol magic, esi = protocol info, checked in kernel_boot_main */
 .global kernel_boot32
 kernel_boot32:
   cli
   cld
-  /* Clear .bss first: the stack and page tables live there. */
+  /* clear .bss first: the stack and page tables live there */
   mov $__bss_start, %eax
   mov $__bss_end, %ecx
 3:
@@ -51,7 +51,7 @@ kernel_boot32:
 4:
   mov $boot_stack_top, %esp
 
-  /* Identity-map the first 4 GiB with 2 MiB pages. */
+  /* identity-map the first 4 GiB with 2 MiB pages */
   mov $boot_pdpt, %eax
   or $3, %eax
   mov %eax, boot_pml4
@@ -106,7 +106,7 @@ long_mode_entry:
   mov %ax, %ss
   movabs $boot_stack_top, %rsp
   xor %ebp, %ebp
-  /* SysV: rdi = protocol magic, rsi = physical address of its info. */
+  /* SysV: rdi = protocol magic, rsi = physical address of its info */
   mov %edi, %edi
   mov %esi, %esi
   call kernel_boot_main

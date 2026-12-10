@@ -3,8 +3,8 @@
 
 #include <efi.h>
 
-/* Everything a boot protocol hands us, normalised so the EFI shim does not
- * care whether it came from Multiboot2, the BIOS stages or (later) a DTB. */
+// everything a boot protocol hands us, normalised so the EFI shim does not
+// care whether it came from Multiboot2, the BIOS stages or a device tree
 
 #define EFIEMU_MAX_MEMORY_RANGES 128
 #define EFIEMU_MAX_MODULES 16
@@ -20,7 +20,7 @@ typedef enum {
 typedef struct {
   UINT64 base;
   UINT64 length;
-  UINT32 type; /* EfiEmuMemoryType, E820 numbering */
+  UINT32 type; // EfiEmuMemoryType, E820 numbering
 } EfiEmuMemoryRange;
 
 typedef struct {
@@ -37,32 +37,32 @@ typedef struct {
 typedef struct {
   UINT64 start;
   UINT64 size;
-  CONST CHAR8 *name; /* path the loader opens, e.g. "/EFI/BOOT/kernel" */
+  CONST CHAR8 *name; // path the loader opens, e.g. "/EFI/BOOT/kernel"
 } EfiEmuModule;
 
 typedef struct {
   EfiEmuMemoryRange memory[EFIEMU_MAX_MEMORY_RANGES];
   UINT32 memory_count;
   EfiEmuFramebuffer framebuffer;
-  /* RSDP supplied by the boot protocol (copied in place), or NULL to scan. */
+  // RSDP supplied by the boot protocol (copied in place), or NULL to scan
   VOID *rsdp;
   UINT32 rsdp_length;
   CONST CHAR8 *cmdline;
   EfiEmuModule modules[EFIEMU_MAX_MODULES];
   UINT32 module_count;
-  /* The real firmware's EFI_SYSTEM_TABLE when booted from UEFI (after
-   * ExitBootServices): its configuration tables still locate ACPI/SMBIOS. */
+  // the real firmware's EFI_SYSTEM_TABLE when booted from UEFI (after
+  // ExitBootServices): its configuration tables still locate ACPI/SMBIOS
   UINT64 efi_system_table;
-  /* Boot-protocol data to keep out of the allocator (e.g. the MBI). */
+  // boot-protocol data to keep out of the allocator (e.g. the MBI)
   UINT64 protocol_data_base;
   UINT64 protocol_data_size;
-  /* Flattened device tree from an arm boot protocol: published as a config table */
+  // flattened device tree from an arm boot protocol, published as a config table
   UINT64 fdt;
   UINT64 fdt_size;
 } EfiEmuBootInfo;
 
 #if defined(__aarch64__)
-/* Hooks the arm64 boot glue provides: PSCI conduit (0 none, 1 hvc, 2 smc) */
+// set by the arm64 boot glue: PSCI conduit (0 none, 1 hvc, 2 smc)
 extern UINT32 efiemu_psci_conduit;
 #endif
 #if defined(__riscv)
@@ -72,19 +72,19 @@ extern UINT64 efiemu_riscv_timebase;
 #endif
 
 #if defined(XNU_LOADER_HANG_WDT)
-/* returns when nothing was booted, so the entry code can reset the board */
+// returns when nothing was booted, so the entry code can reset the board
 void efiemu_main(EfiEmuBootInfo *info);
 #else
 void efiemu_main(EfiEmuBootInfo *info) __attribute__((noreturn));
 #endif
 
-/* Module-backed volume (preferred) and the FAT32/ATA disk fallback. */
+// module-backed volume (preferred) and the FAT32/ATA disk fallback
 EFI_STATUS efiemu_modfs_init(EfiEmuBootInfo *info);
 EFI_STATUS efiemu_modfs_protocol(EFI_GUID *guid, VOID **out);
 EFI_HANDLE efiemu_modfs_handle(void);
 
-/* Reads count sectors (<= EFIEMU_BIOS_SECTORS) from the BIOS boot drive into
- * EFIEMU_BIOS_BOUNCE; returns 0 or the INT 13h status. */
+// reads count sectors (<= EFIEMU_BIOS_SECTORS) from the BIOS boot drive into
+// EFIEMU_BIOS_BOUNCE, returns 0 or the INT 13h status
 #define EFIEMU_BIOS_BOUNCE 0x18000UL
 #define EFIEMU_BIOS_SECTORS 64U
 #if defined(__x86_64__)
@@ -98,12 +98,12 @@ EFI_STATUS efiemu_disk_protocol(EFI_GUID *guid, VOID **out);
 EFI_HANDLE efiemu_disk_handle(void);
 
 void efiemu_exceptions_install(void);
-/* newc cpio: each regular file becomes a module the loader can open */
+// newc cpio: each regular file becomes a module the loader can open
 void kernel_parse_cpio(EfiEmuBootInfo *info, UINT64 start, UINT64 size);
 void efiemu_debug_string(const char *s);
 void efiemu_debug_hex(UINT64 value);
 
-/* Called by src/boot.c (LEGACY_BIOS) after SetVirtualAddressMap. */
+// called by src/boot.c (LEGACY_BIOS) after SetVirtualAddressMap
 void legacy_runtime_fixup(EFI_RUNTIME_SERVICES *runtime_copy);
 
 #endif

@@ -1,14 +1,14 @@
 #include "efi_emulation.h"
 #include <efilib.h>
 
-/* Read-only volume over boot-protocol modules: a module named
- * "/EFI/BOOT/kernel" opens as \EFI\BOOT\kernel. */
+// read-only volume over boot-protocol modules: a module named
+// "/EFI/BOOT/kernel" opens as \EFI\BOOT\kernel
 
 #define MAX_OPEN 12
 
 typedef struct {
   EFI_FILE_PROTOCOL proto;
-  CONST EfiEmuModule *module; /* NULL for the root directory */
+  CONST EfiEmuModule *module; // NULL for the root directory
   UINT64 position;
   BOOLEAN allocated;
 } ModFile;
@@ -37,7 +37,7 @@ static CHAR16 fold(CHAR16 c) {
   return c;
 }
 
-/* Paths match ignoring case and slash direction, and leading separators. */
+// paths match ignoring case and slash direction, and leading separators
 static BOOLEAN path_equal(CONST CHAR16 *wide, CONST CHAR8 *narrow) {
   while (*wide == '\\' || *wide == '/')
     ++wide;
@@ -46,7 +46,7 @@ static BOOLEAN path_equal(CONST CHAR16 *wide, CONST CHAR8 *narrow) {
   for (;; ++wide, ++narrow) {
     CHAR16 a = fold(*wide), b = fold((UINT8)*narrow);
     if (b == ' ')
-      b = 0; /* GRUB may leave arguments after the name */
+      b = 0; // GRUB may leave arguments after the name
     if (a != b)
       return FALSE;
     if (a == 0)
@@ -156,7 +156,7 @@ EFI_STATUS efiemu_modfs_init(EfiEmuBootInfo *info) {
       have_args = TRUE;
   }
 
-  /* No boot-args module: the kernel's own command line is the boot-args. */
+  // no boot-args module: the kernel's own command line is the boot-args
   if (!have_args && info->cmdline && info->cmdline[0]) {
     UINTN n = 0;
     while (info->cmdline[n] && n < sizeof(cmdline_copy) - 1) {

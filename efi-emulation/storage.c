@@ -1,11 +1,11 @@
-/* FAT32 boot volume over legacy IDE (ATA PIO on the first legacy channel/drive
- * holding a partition table): the fallback when the boot protocol supplied no modules. */
+// FAT32 boot volume over legacy IDE (ATA PIO on the first channel/drive with a partition table)
+// the fallback when the boot protocol supplied no modules
 #include "efi_emulation.h"
 #include "serial.h"
 #include <efilib.h>
 
 #if defined(__aarch64__) || defined(__riscv)
-/* No firmware disk on the arm Linux-image path: modules are the only volume */
+// no firmware disk on the arm Linux-image path: modules are the only volume
 void efiemu_bios_disk_set(UINT32 drive, EfiEmuBiosRead read) {
   (void)drive;
   (void)read;
@@ -59,10 +59,10 @@ static EFI_GUID fs_guid = EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID;
 static EFI_GUID block_io_guid = EFI_BLOCK_IO_PROTOCOL_GUID;
 static EFI_GUID file_info_guid = EFI_FILE_INFO_ID;
 static BOOLEAN storage_ready;
-/* First sector of the FAT32 boot volume: GPT images use the conventional 2048,
- * MBR images take it from the partition entry. */
+// first sector of the FAT32 boot volume: GPT images use the conventional 2048,
+// MBR images take it from the partition entry
 static UINT32 fat_lba = FAT_LBA;
-/* The boot disk need not be the primary master (USB emulation, slave, secondary). */
+// the boot disk may sit anywhere (USB emulation, slave, secondary)
 static UINT16 ata_base = 0x1f0;
 static UINT8 ata_drive = 0xe0;
 
@@ -86,11 +86,11 @@ static EFI_STATUS ata_read(UINT32 lba, UINT8 *dst) {
     if (!(in8(ATA_STATUS) & 0x80))
       break;
   out8(ata_base + 6, ata_drive | ((lba >> 24) & 0x0f));
-  /* ~400 ns for the drive select to settle: four alternate-status reads. */
+  // ~400 ns for the drive select to settle: four alternate-status reads
   for (UINTN i = 0; i < 4; ++i)
     (void)in8(ata_base + 0x206);
   if (in8(ATA_STATUS) == 0xff)
-    return EFI_NOT_FOUND;               /* floating bus: no device here */
+    return EFI_NOT_FOUND;               // floating bus: no device here
   out8(ata_base + 2, 1);
   out8(ata_base + 3, lba);
   out8(ata_base + 4, lba >> 8);
@@ -114,8 +114,8 @@ static EFI_STATUS ata_read(UINT32 lba, UINT8 *dst) {
   return EFI_SUCCESS;
 }
 
-/* BIOS path (USB and anything else only the BIOS can reach): two 64-sector
- * read-ahead windows, so FAT lookups and file data do not evict each other. */
+// BIOS path (USB and anything only the BIOS can reach): two 64-sector read-ahead windows
+// so FAT lookups and file data never evict each other
 static EfiEmuBiosRead bios_read;
 static UINT32 bios_drive;
 typedef struct {
@@ -148,7 +148,7 @@ static EFI_STATUS bios_sector(UINT32 lba, UINT8 *dst) {
       block_media.LastBlock - lba + 1 < count)
     count = (UINT32)(block_media.LastBlock - lba + 1);
   w->count = 0;
-  /* A read past the end of the disk fails as a whole; retry one sector. */
+  // a read past the end of the disk fails as a whole, retry one sector
   if (bios_read(lba, count) != 0 && (count == 1 || bios_read(lba, count = 1) != 0))
     return EFI_DEVICE_ERROR;
   CopyMem(w->data, (VOID *)EFIEMU_BIOS_BOUNCE, count * 512);
@@ -440,8 +440,7 @@ static void put_hex8(UINT8 v) {
   serial_puts8(b);
 }
 
-/* Pick the first legacy IDE position whose disk carries a GPT or MBR signature;
- * log what every position returned so a miss can be diagnosed from serial. */
+// pick the first legacy IDE position with a GPT or MBR signature, logging each so a miss shows on serial
 static EFI_STATUS select_boot_disk(UINT8 *sec) {
   static CONST UINT16 bases[] = { 0x1f0, 0x1f0, 0x170, 0x170 };
   static CONST UINT8 drives[] = { 0xe0, 0xf0, 0xe0, 0xf0 };
@@ -507,8 +506,8 @@ EFI_STATUS efiemu_disk_init(void) {
     for (UINTN i = 0; i < 8; ++i)
       last_block |= (UINT64)sec[32 + i] << (i * 8);
   } else {
-    /* No GPT: use the MBR partition table at LBA 0 and boot from the first
-     * FAT32 or EFI System entry it lists. */
+    // no GPT: use the MBR partition table at LBA 0 and boot from the first
+    // FAT32 or EFI System entry it lists
     s = disk_read(0, sec);
     if (EFI_ERROR(s)) {
       serial_puts8((CONST CHAR8 *)"efi-emulation: disk: ATA read of LBA 0 failed\r\n");
@@ -533,7 +532,7 @@ EFI_STATUS efiemu_disk_init(void) {
           (e[4] == 0x0b || e[4] == 0x0c || e[4] == 0x0e || e[4] == 0xef))
         part_lba = start;
     }
-    /* No partition entry: a bare FAT32 at LBA 2048 (legacy-boot.img). */
+    // no partition entry: a bare FAT32 at LBA 2048 (legacy-boot.img)
     if (part_lba == 0 && !EFI_ERROR(disk_read(2048, sec)) &&
         CompareMem(sec + 82, "FAT32   ", 8) == 0)
       part_lba = 2048;
@@ -594,8 +593,8 @@ EFI_HANDLE efiemu_disk_handle(void) {
 EFI_STATUS efiemu_disk_protocol(EFI_GUID *guid, VOID **out) {
   if (!guid || !out)
     return EFI_INVALID_PARAMETER;
-  /* Init returns early on unsupported media, leaving these tables zeroed; the
-   * loader would otherwise call straight through a null OpenVolume. */
+  // init returns early on unsupported media leaving these tables zeroed
+  // the loader would otherwise call straight through a null OpenVolume
   if (!storage_ready)
     return EFI_UNSUPPORTED;
   if (guid_equal_local(guid, &fs_guid)) {
