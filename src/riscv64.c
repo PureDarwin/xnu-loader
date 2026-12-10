@@ -60,7 +60,7 @@ static EFI_MEMORY_DESCRIPTOR *desc_at(EFI_MEMORY_DESCRIPTOR *map, UINTN desc_siz
   return (EFI_MEMORY_DESCRIPTOR *)((UINT8 *)map + i * desc_size);
 }
 
-// grows [lo, hi) over its neighbours, firmware reservations only when asked, the map need not be sorted
+// grows [lo, hi) over its neighbours, firmware reservations only when asked, the map may be unsorted
 static void grow_span(EFI_MEMORY_DESCRIPTOR *map, UINTN n, UINTN desc_size, Span *s,
                       BOOLEAN firmware_ok) {
   BOOLEAN grew = TRUE;

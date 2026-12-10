@@ -35,7 +35,6 @@ typedef struct Boot_Video Boot_Video;
 #define GRAPHICS_MODE         1
 #define FB_TEXT_MODE          2
 
-/* Struct describing an image passed in by the booter */
 struct boot_icon_element {
 	unsigned int    width;
 	unsigned int    height;
@@ -46,15 +45,13 @@ struct boot_icon_element {
 };
 typedef struct boot_icon_element boot_icon_element;
 
-/* Boot argument structure - passed into Mach kernel at boot time.
- * "Revision" can be incremented for compatible changes
- */
+// boot argument structure passed into the Mach kernel, "Revision" grows for compatible changes
 #define kBootArgsRevision               0
 #define kBootArgsRevision0              kBootArgsRevision
-#define kBootArgsRevision1              1 /* added KC_hdrs_addr */
+#define kBootArgsRevision1              1 // added KC_hdrs_addr
 #define kBootArgsVersion                2
 
-/* Snapshot constants of previous revisions that are supported */
+// snapshot constants of previous revisions that are supported
 #define kBootArgsVersion1               1
 #define kBootArgsVersion2               2
 #define kBootArgsRevision2_0            0
@@ -62,7 +59,7 @@ typedef struct boot_icon_element boot_icon_element;
 #define kBootArgsEfiMode32              32
 #define kBootArgsEfiMode64              64
 
-/* Bitfields for boot_args->flags */
+// bitfields for boot_args->flags
 #define kBootArgsFlagRebootOnPanic      (1 << 0)
 #define kBootArgsFlagHiDPI              (1 << 1)
 #define kBootArgsFlagBlack              (1 << 2)
@@ -151,10 +148,8 @@ typedef struct boot_args {
 
 // riscv64 boot_args has this same layout (pexpert/pexpert/riscv/boot.h)
 #if defined(__aarch64__) || defined(__riscv)
-/* pexpert/arm64/boot.h's real Boot_Video: six plain unsigned longs, in
- * this exact order (baseAddr first) - NOT the same struct as the
- * extended x86 Boot_Video above (different field order, extra
- * rotate/reserved fields). */
+// pexpert/arm64/boot.h's Boot_Video: six unsigned longs, baseAddr first
+// the x86 Boot_Video above has another field order and extra rotate/reserved fields
 typedef struct arm64_Boot_Video {
   uint64_t v_baseAddr;
   uint64_t v_display;
@@ -173,16 +168,15 @@ typedef struct arm64_boot_args {
   uint64_t topOfKernelData;
   arm64_Boot_Video Video;
   uint32_t machineType;
-  uint64_t deviceTreeP;      /* real field is a pointer; kept as a fixed-width
-                              * physical address here since we're 64-bit either way */
+  uint64_t deviceTreeP;      // a pointer in XNU, a fixed-width physical address here
   uint32_t deviceTreeLength;
   char CommandLine[BOOT_LINE_LENGTH];
   uint64_t bootFlags;
   uint64_t memSizeActual;
 } arm64_boot_args;
 
-#define ARM64_BOOT_ARGS_REVISION 2 /* kBootArgsRevision2 */
-#define ARM64_BOOT_ARGS_VERSION  2 /* kBootArgsVersion2 */
+#define ARM64_BOOT_ARGS_REVISION 2 // kBootArgsRevision2
+#define ARM64_BOOT_ARGS_VERSION  2 // kBootArgsVersion2
 
 EFI_STATUS arm64_boot_build_args(
     AppContext *ctx,
@@ -197,7 +191,7 @@ EFI_STATUS arm64_boot_build_args(
     arm64_boot_args **out_args);
 
 VOID arm64_boot_log_args(arm64_boot_args *args);
-#endif /* __aarch64__ */
+#endif // __aarch64__
 
 typedef struct BootArgsState {
   boot_args *args;
@@ -224,13 +218,12 @@ EFI_STATUS boot_refresh_memory_map(AppContext *ctx, BootArgsState *state);
 VOID boot_update_args_memory_map(AppContext *ctx, BootArgsState *state);
 
 EFI_STATUS boot_set_command_line(BootArgsState *state,  boot_args *args, const CHAR8 *cmdline);
-/* csr-active-config=0x... from the command line, if present. */
+// csr-active-config=0x... from the command line, if present
 BOOLEAN boot_cmdline_csr_config(const CHAR8 *cmdline, UINT32 *out);
 
 EFI_STATUS boot_build_args(AppContext *ctx, const CHAR8 *cmdline, MachoLoadResult *load_result, BootArgsState *state);
 
-/* Result of probing the firmware's GOP, in the widest form either boot_args
- * flavour needs. found == FALSE means "no display", which is not an error. */
+// the GOP probe result, wide enough for either boot_args flavour, found == FALSE is no display
 typedef struct boot_video_info {
   BOOLEAN found;
   UINT64  base_addr;

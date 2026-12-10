@@ -1,6 +1,5 @@
-// the firmware fdt carried into the apple device tree the kernel reads, cells become native
-// words and a 2-cell value one u64. riscv64 takes every node, arm64 the board's enabled devices
-// next to the nodes the loader builds itself
+// the firmware fdt carried into the apple device tree, cells become native words and 2 cells one u64
+// riscv64 takes every node, arm64 the board's enabled devices next to the loader's own nodes
 #include "devtree.h"
 #include "console.h"
 

@@ -247,7 +247,7 @@ EFI_STATUS macho_load_segments(
       macho_segment_command_64 *seg = (macho_segment_command_64 *)p;
       CHAR16 name16[17];
 
-      /* Skip __PAGEZERO and zero-size segments */
+      // skip __PAGEZERO and zero-size segments
       if (seg->vmsize == 0 ||
           (seg->vmaddr == 0 && seg->filesize == 0)) {
         p += lc->cmdsize;
@@ -259,7 +259,7 @@ EFI_STATUS macho_load_segments(
         goto fail;
       }
 
-      /* Validate file data bounds */
+      // validate file data bounds
       if (seg->fileoff + seg->filesize > image->size) {
         status = EFI_COMPROMISED_DATA;
         goto fail;
@@ -268,11 +268,8 @@ EFI_STATUS macho_load_segments(
       UINTN pages =
           (UINTN)((seg->vmsize + EFI_PAGE_SIZE - 1) >> EFI_PAGE_SHIFT);
 
-      /*
-       * Stage into any available RAM. The final physical target (low 32 bits
-       * of vmaddr) may be occupied by BootServicesData pre-ExitBootServices
-       * on QEMU/OVMF. We copy to the target after EBS in efi_main.
-       */
+      // stage into any RAM, the final target (low 32 bits of vmaddr) may hold BootServicesData on OVMF
+      // efi_main copies to the target after EBS
       EFI_PHYSICAL_ADDRESS staging = 0;
       status = uefi_call_wrapper(
           ctx->bs->AllocatePages, 4,
@@ -291,7 +288,7 @@ EFI_STATUS macho_load_segments(
 
       UINT8 *dst = (UINT8 *)(UINTN)staging;
 
-      /* Copy file data, zero BSS tail */
+      // copy file data, zero BSS tail
       CopyMem(dst, (UINT8 *)image->data + seg->fileoff, seg->filesize);
       if (seg->vmsize > seg->filesize)
         SetMem(dst + seg->filesize, seg->vmsize - seg->filesize, 0);
@@ -332,11 +329,8 @@ EFI_STATUS macho_load_segments(
     goto fail;
   }
 
-  /*
-   * host_base points to the staging buffer of the lowest segment.
-   * macho_compute_host_address still works correctly against staging
-   * addresses for the pre-EBS entry/section lookups in efi_main.
-   */
+  // host_base is the lowest segment's staging buffer
+  // macho_compute_host_address still works on staging addresses for the pre-EBS lookups
   out_result->host_base  = (EFI_PHYSICAL_ADDRESS)(UINTN)
                             out_result->segments[0].host_addr;
   out_result->image_size = out_result->highest_vmaddr - out_result->lowest_vmaddr;
@@ -386,7 +380,7 @@ EFI_STATUS macho_load_segments_contiguous(
   out_result->lowest_vmaddr = 0xFFFFFFFFFFFFFFFFULL;
   out_result->highest_vmaddr = 0;
 
-  /* compute vm range so we know total span */
+  // compute vm range so we know total span
   hdr = image->header;
   p = (UINT8 *)(hdr + 1);
   for (i = 0; i < hdr->ncmds; i++) {
@@ -411,7 +405,7 @@ EFI_STATUS macho_load_segments_contiguous(
   UINT64 lowest = out_result->lowest_vmaddr;
   UINT64 span = out_result->highest_vmaddr - lowest;
 
-  /* Verify the image fits within the pre-reserved kernel region */
+  // verify the image fits within the pre-reserved kernel region
   if (ctx->kernel_region_base == 0) {
     log_error(L"kernel region not reserved, call AllocKernelMemRegion first\r\n");
     return EFI_NOT_READY;
@@ -425,10 +419,7 @@ EFI_STATUS macho_load_segments_contiguous(
     return EFI_BUFFER_TOO_SMALL;
   }
 
-  /*
-   * Memory is already allocated and zeroed by AllocKernelMemRegion.
-   * No AllocatePages call needed; just use it directly.
-   */
+  // AllocKernelMemRegion already allocated and zeroed this memory
   out_result->host_base  = phys_base;
   out_result->image_size = span;
 
@@ -453,7 +444,7 @@ EFI_STATUS macho_load_segments_contiguous(
       UINT8 *dst    = (UINT8 *)(UINTN)(phys_base + offset);
 
       CopyMem(dst, (UINT8 *)image->data + seg->fileoff, seg->filesize);
-      /* BSS tail already zeroed by AllocKernelMemRegion's SetMem */
+      // BSS tail already zeroed by AllocKernelMemRegion's SetMem
 
       MachoLoadedSegment *loaded = &out_result->segments[out_result->segment_count++];
       macho_copy_segname8(loaded->name, seg->segname);
@@ -463,7 +454,7 @@ EFI_STATUS macho_load_segments_contiguous(
       loaded->filesize    = seg->filesize;
       loaded->host_addr   = dst;
       loaded->initprot    = seg->initprot;
-      loaded->page_count  = 0;   /* owned by kernel region allocation */
+      loaded->page_count  = 0;   // owned by kernel region allocation
       loaded->phys_target = (UINT32)(phys_base + offset);
 
       macho_copy_segname(name16, seg->segname);
@@ -781,7 +772,7 @@ EFI_STATUS macho_compute_host_address(
     }
   }
 
-  return EFI_NOT_FOUND;  /* not inside any loaded segment */
+  return EFI_NOT_FOUND;  // outside every loaded segment
 }
 
 EFI_STATUS macho_get_section_host_info(
@@ -847,7 +838,7 @@ EFI_STATUS macho_apply_kaslr_slide(
     goto slide_targets;
   }
 
-  /* Validate file bounds for the reloc table */
+  // validate file bounds for the reloc table
   UINT64 rel_end = (UINT64)dysymtab->locreloff +
                    (UINT64)dysymtab->nlocrel * sizeof(macho_relocation_info);
   if (rel_end > image->size) {
@@ -858,15 +849,9 @@ EFI_STATUS macho_apply_kaslr_slide(
   macho_relocation_info *relocs =
       (macho_relocation_info *)((UINT8 *)image->data + dysymtab->locreloff);
 
-  /* r_address in the LC_DYSYMTAB local relocs is an offset from the FIRST
-   * WRITABLE segment (__DATA), matching boot.efi's
-   *   *(g_first_writable_seg_phys + r_address) += g_kslide
-   * Verified against the kernel image: reloc[0] has r_address 0 and __DATA[0]
-   * holds a kernel VA pointer (0xffffff80013...), whereas __HIB[0] is code.
-   * pstart's own __HIB bootstrap immediates are covered by the signed
-   * (negative r_address) entries in this same table once r_address is treated
-   * as INT32, so no separate fixup pass is needed. */
-  UINT8 *reloc_base = (UINT8 *)(UINTN)load_result->host_base; /* fallback */
+  // LC_DYSYMTAB local reloc r_address is relative to the first writable segment (__DATA), as in boot.efi
+  // signed entries in the same table cover pstart's __HIB immediates, so no separate pass is needed
+  UINT8 *reloc_base = (UINT8 *)(UINTN)load_result->host_base; // fallback
   for (UINTN si = 0; si < load_result->segment_count; si++) {
     MachoLoadedSegment *seg = &load_result->segments[si];
     if ((seg->initprot & 2) && seg->vmsize > 0) {
@@ -882,23 +867,18 @@ EFI_STATUS macho_apply_kaslr_slide(
   for (UINT32 i = 0; i < dysymtab->nlocrel; i++) {
     macho_relocation_info *rel = &relocs[i];
 
-    /* Skip pc-relative and external relocs; only handle 32- and 64-bit abs */
+    // skip pc-relative and external relocs, only 32- and 64-bit absolute ones are handled
     if (rel->r_pcrel || rel->r_extern ||
         (rel->r_length != 3 && rel->r_length != 2)) {
       skipped++;
       continue;
     }
 
-    /* r_address is a SIGNED offset from the first writable segment (__DATA):
-     * boot.efi computes the fixup site as *((int *)&reloc)[0] added to
-     * g_first_writable_seg_phys, so NEGATIVE r_address reaches back below
-     * __DATA into __TEXT/__HIB (e.g. __HIB's absolute descriptor pointers used
-     * by doublemap_init).  Treating it as unsigned turns those into huge
-     * offsets that fall out of bounds and get skipped -> __HIB pointers never
-     * slid -> poison-pointer fault in the double map. */
+    // r_address is signed: negative ones reach below __DATA into __TEXT/__HIB (doublemap_init's pointers)
+    // read unsigned they were skipped and the double map faulted on an unslid pointer
     UINT8 *host_ptr = reloc_base + (INT64)(INT32)rel->r_address;
 
-    /* Bounds check the fixup site against the loaded image span */
+    // bounds check the fixup site against the loaded image span
     UINTN patch_size = (rel->r_length == 3) ? 8 : 4;
     if (host_ptr < img_lo || host_ptr + patch_size > img_hi) {
       skipped++;
@@ -917,7 +897,7 @@ EFI_STATUS macho_apply_kaslr_slide(
            kslide, patched, skipped);
 
 slide_targets:
-  /* Shift every segment's physical target address by kslide */
+  // shift every segment's physical target address by kslide
   for (UINTN i = 0; i < load_result->segment_count; i++)
     load_result->segments[i].phys_target += kslide;
 
@@ -932,8 +912,7 @@ EFI_STATUS macho_patch_header_slide(
   if (!image || !load_result || kslide == 0)
     return EFI_SUCCESS;
 
-  /* Locate the __TEXT segment in staging; it holds _mh_execute_header at
-   * fileoff 0, i.e. at the very start of its staged bytes. */
+  // __TEXT holds _mh_execute_header at fileoff 0, the very start of its staged bytes
   UINT8 *texthost = NULL;
   UINT64 textsize = 0;
   for (UINTN i = 0; i < load_result->segment_count; i++) {
@@ -967,7 +946,7 @@ EFI_STATUS macho_patch_header_slide(
 
     if (lc->cmd == LC_SEGMENT_64) {
       macho_segment_command_64 *seg = (macho_segment_command_64 *)p;
-      /* Slide the segment's own vmaddr (skip __PAGEZERO-style vmaddr==0). */
+      // slide the segment's own vmaddr (skip __PAGEZERO-style vmaddr==0)
       if (seg->vmaddr != 0)
         seg->vmaddr += (UINT64)kslide;
       segs++;

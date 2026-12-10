@@ -1,6 +1,5 @@
-// Board description from the flattened device tree the firmware hands over: RAM base,
-// the console UART and the GIC, so one arm64 build runs on any board with a sane DTB.
-// Runs before the MMU is on in the Linux Image path, so every read is bytewise.
+// board description from the firmware's flattened device tree: RAM base, console UART and GIC
+// the Linux Image path runs this before the MMU is on, so every read is bytewise
 #include "fdt_board.h"
 #include "platform.h"
 
@@ -460,7 +459,7 @@ BOOLEAN fdt_board_parse(CONST VOID *blob) {
   mem_zero(&p, sizeof(p));
   prescan(&f, &p);
 
-  // a board with a tree is described by it alone, not by the build's defaults
+  // a board with a tree is described by it alone, the build's defaults are ignored
   BOOLEAN virt = g_board.is_qemu_virt;
   UINT64 soc_base = g_board.soc_base, soc_size = g_board.soc_size;
   mem_zero(&g_board, sizeof(g_board));

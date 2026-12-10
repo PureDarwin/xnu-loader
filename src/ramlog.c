@@ -1,6 +1,5 @@
-/* The DRAM console described in ramlog.h. Runs before and after the MMU is on,
- * so it is built with -mstrict-align, and every store is cleaned to the point
- * of coherency at once: a reset does not write back dirty cache lines. */
+// the DRAM console from ramlog.h, built with -mstrict-align since it runs with the MMU off too
+// every store is cleaned to the point of coherency at once, a reset drops dirty cache lines
 #include "ramlog.h"
 
 #if defined(XNU_LOADER_RAMLOG)
@@ -19,7 +18,7 @@ static VOID clean(volatile VOID *p) {
 }
 
 VOID ramlog_init(VOID) {
-  /* the boot count survives only as well as DRAM does: a hint, not a record */
+  // the boot count survives only as well as DRAM does, a hint and not a record
   UINT32 boots = copy_base(0)[0] == RAMLOG_MAGIC ? copy_base(0)[3] + 1 : 1;
 
   for (UINT32 i = 0; i < RAMLOG_COPIES; ++i) {

@@ -2,9 +2,8 @@
 #include "serial.h"
 #include <stdarg.h>
 
-/* Format once, then fan the result out to both the EFI console (while boot
- * services are alive) and the COM3 UART (works pre- and post-ExitBootServices,
- * so a serial cable captures the full boot on real hardware). */
+// format once, then write to the EFI console while boot services live and to the serial UART (COM1 on x86)
+// the UART works across ExitBootServices, so a serial cable captures the whole boot
 static BOOLEAN log_screen_off;
 
 // a graphical boot keeps the log on serial so only the logo reaches the screen
@@ -27,9 +26,7 @@ static VOID log_emit(CONST CHAR16 *fmt, va_list args) {
 #if !defined(__aarch64__) && !defined(__riscv)
   serial_put16(buf);
 #endif
-  /* AAVMF's ARM64-virt ConOut is the PL011 UART, so writing directly to the
-   * UART here too duplicates every pre-ExitBootServices line. The explicit
-   * serial trace path remains available after boot services are gone. */
+  // AAVMF's arm64-virt ConOut already is the PL011, so writing the UART here would duplicate lines
 }
 
 VOID log_info(CONST CHAR16 *fmt, ...) {

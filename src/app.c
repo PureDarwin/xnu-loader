@@ -6,16 +6,15 @@
 #if defined(__aarch64__) || defined(__riscv)
 #include "fileio.h"
 
-/// When a dtb file is found here it, installed via `InstallConfigurationTable`
+// a board.dtb on the ESP replaces the firmware tree, for boards whose firmware ships a wrong or no dtb
 #define ESP_DTB_PATH L"\\EFI\\BOOT\\board.dtb"
 
-/// the dtb header value (4 bytes) at `p`
-/// offset 0: magic (0xd00dfeed), 4: size
+// big-endian u32 at `p`, the fdt header has magic (0xd00dfeed) at 0 and total size at 4
 static UINT32 dtb_be32(CONST UINT8 *p) {
   return ((UINT32)p[0] << 24) | ((UINT32)p[1] << 16) | ((UINT32)p[2] << 8) | p[3];
 }
 
-/// Load and install a dtb file when present at `ESP_DTB_PATH`
+// install ESP_DTB_PATH as the fdt configuration table when present, `out_size` gets its size
 static EFI_STATUS load_esp_dtb(AppContext *ctx, UINTN *out_size) {
   static EFI_GUID dtb_guid = { 0xb1b621d5, 0xf19c, 0x41a5,
                                { 0x83, 0x0b, 0xd9, 0x15, 0x2c, 0x69, 0xaa, 0xe0 } };
@@ -48,7 +47,7 @@ static EFI_STATUS load_esp_dtb(AppContext *ctx, UINTN *out_size) {
   if (EFI_ERROR(status))
     return status;
 
-  // replace/add firmware dtb entry
+  // replaces the firmware's dtb entry, or adds one when it had none
   status = uefi_call_wrapper(ctx->bs->InstallConfigurationTable, 2, &dtb_guid, (VOID *)(UINTN)phys);
   if (EFI_ERROR(status)) {
     uefi_call_wrapper(ctx->bs->FreePages, 2, phys, EFI_SIZE_TO_PAGES(size));
@@ -66,8 +65,7 @@ EFI_STATUS app_init(AppContext *ctx, EFI_HANDLE image, EFI_SYSTEM_TABLE *st) {
   if (!ctx || st->Hdr.Signature != EFI_SYSTEM_TABLE_SIGNATURE)
     return EFI_ABORTED;
 
-  // ensure there's no leftover data. this caused a bug on some machines
-  // to falsely report having a RAMDisk when it did not.
+  // clear leftover data, some machines falsely reported a RAMDisk without it
   SetMem(ctx, sizeof(*ctx), 0);
 
   ctx->image_handle = image;
@@ -78,7 +76,7 @@ EFI_STATUS app_init(AppContext *ctx, EFI_HANDLE image, EFI_SYSTEM_TABLE *st) {
   InitializeLib(image, st);
 
 #if defined(__aarch64__) || defined(__riscv)
-  // load/install dtb from ESP_DTB_PATH before calling fdt_board_parse. logged after serial_init
+  // board.dtb goes in before fdt_board_parse reads the tree, logged once serial is up
   UINTN esp_dtb_size = 0;
   EFI_STATUS esp_dtb_status = load_esp_dtb(ctx, &esp_dtb_size);
 #endif
@@ -88,8 +86,7 @@ EFI_STATUS app_init(AppContext *ctx, EFI_HANDLE image, EFI_SYSTEM_TABLE *st) {
   fdt_board_parse(fdt_board_find(st));
 #endif
 
-  /* Bring up the serial console before any logging so serial captures the full
-   * boot on real hardware (where there is no EFI console to read). */
+  // serial comes up before any logging so it captures the whole boot on real hardware
   serial_init();
 
 #if defined(__aarch64__) || defined(__riscv)

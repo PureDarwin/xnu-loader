@@ -8,8 +8,7 @@
 #include "efi_emulation.h"
 #endif
 
-/* IRQ mask/unmask, real on both architectures (not stubs) - x86's
- * cli/sti and arm64's DAIF.I bit are each a single instruction. */
+// IRQ mask/unmask is a single instruction on both: x86 cli/sti and arm64 DAIF.I
 #if defined(PD_ARCH_X86)
 #define IRQ_DISABLE() __asm__ volatile ("cli")
 #define IRQ_ENABLE()  __asm__ volatile ("sti")
@@ -23,20 +22,18 @@
 #error "boot.c: unsupported architecture"
 #endif
 
-/* Attempts allowed before ExitBootServices is declared unworkable. Firmware
- * that is going to accept a key does so within the first couple of tries. */
+// attempts before ExitBootServices is declared unworkable, firmware accepts a key within a couple of tries
 #define EBS_MAX_ATTEMPTS 16
 
 static UINT64 align_up_u64(UINT64 v, UINT64 a) {
   return (v + (a - 1)) & ~(a - 1);
 }
 
-/* Walk ACPI XSDT to find a table by 4-byte signature. Returns physical
- * address of the table header, or 0 if not found. */
+// walk the ACPI XSDT for a table by 4-byte signature, returns its physical address or 0
 static UINT64 acpi_find_table(AppContext *ctx, const CHAR8 *sig) {
   static const EFI_GUID acpi20 = ACPI_20_TABLE_GUID;
 
-  /* Find RSDP from EFI configuration table */
+  // find RSDP from the EFI configuration table
   UINT64 rsdp_addr = 0;
   for (UINTN i = 0; i < ctx->st->NumberOfTableEntries; i++) {
     EFI_CONFIGURATION_TABLE *e = &ctx->st->ConfigurationTable[i];
@@ -47,11 +44,11 @@ static UINT64 acpi_find_table(AppContext *ctx, const CHAR8 *sig) {
   }
   if (!rsdp_addr) return 0;
 
-  /* RSDP: +24 = XSDT physical address (8 bytes) */
+  // RSDP: +24 = XSDT physical address (8 bytes)
   UINT64 xsdt_addr = *(UINT64 *)(UINTN)(rsdp_addr + 24);
   if (!xsdt_addr) return 0;
 
-  /* XSDT header: +4 = length (4 bytes); entries start at +36, each 8 bytes */
+  // XSDT header: +4 = length (4 bytes), entries start at +36, 8 bytes each
   UINT32 xsdt_len = *(UINT32 *)(UINTN)(xsdt_addr + 4);
   UINTN  n_entries = (xsdt_len - 36) / 8;
   UINT64 *entries  = (UINT64 *)(UINTN)(xsdt_addr + 36);
@@ -256,11 +253,8 @@ EFI_STATUS boot_set_command_line(BootArgsState *state, boot_args *args, const CH
   return EFI_SUCCESS;
 }
 
-/*
- * csr-active-config=0x... in the command line is what csrutil would have put
- * in NVRAM. x86 takes it through boot_args; arm64 reads /chosen/asmb lp-sip0
- * from the device tree. Without it every SIP check is enforced (config 0).
- */
+// csr-active-config=0x... on the command line stands in for csrutil's NVRAM value
+// x86 takes it through boot_args, arm64 from /chosen/asmb lp-sip0, without it config is 0
 BOOLEAN boot_cmdline_csr_config(const CHAR8 *cmdline, UINT32 *out) {
   static const CHAR8 key[] = "csr-active-config=";
   if (!cmdline || !out)
@@ -352,14 +346,8 @@ EFI_STATUS boot_build_args(
   if (EFI_ERROR(status))
     return status;
 
-  /* Copy EFI tables to conventional memory before building the device tree
-   * so state->rt_table_phys is valid when dt_build stores the runtime-services
-   * table address in /efi/runtime-services/table.
-   * OVMF places EFI_SYSTEM_TABLE and EFI_RUNTIME_SERVICES in runtime-services
-   * pages (type 5/6) which XNU excludes from pmap_memory_regions. After
-   * pmap_bootstrap the physmap doesn't cover those pages, so phys_to_kva()
-   * produces KVAs that fault on access. Copy the structs to a pinned page in
-   * conventional memory (always in the physmap) so XNU can read them. */
+  // OVMF keeps the system and runtime-services tables in runtime pages that XNU drops from its physmap
+  // copy them to a pinned conventional page before dt_build so rt_table_phys is valid and readable
   {
     EFI_PHYSICAL_ADDRESS tbl_phys = XNU_EFITABLES_PHYS;
     if (!EFI_ERROR(uefi_call_wrapper(ctx->bs->AllocatePages, 4,
@@ -371,25 +359,14 @@ EFI_STATUS boot_build_args(
 
       XnuCopyMem(st_copy, ctx->st, sizeof(EFI_SYSTEM_TABLE));
       XnuCopyMem(rt_copy, ctx->st->RuntimeServices, sizeof(EFI_RUNTIME_SERVICES));
-      /*
-       * XNU's efi_set_tables_64() dereferences SystemTable->RuntimeServices
-       * DIRECTLY (no ml_static_ptovirt), unlike the configuration-table walk.
-       * So this pointer must already be the kernel physmap VA
-       * (VM_MIN_KERNEL_ADDRESS | phys), not the raw physical address, or the
-       * first access faults in the user VA range and crashes in vm_fault
-       * (current_task() is still NULL this early).
-       */
+      // efi_set_tables_64() dereferences RuntimeServices with no ml_static_ptovirt, so it must be a physmap VA
+      // a raw physical address faults in vm_fault while current_task() is still NULL
       st_copy->RuntimeServices =
           (EFI_RUNTIME_SERVICES *)(UINTN)(0xFFFFFF8000000000ULL |
                                           (UINT64)(UINTN)rt_copy);
 
-      /* Also copy the EFI configuration table array to conventional memory
-       * so XNU can walk it to find the ACPI RSDP.  The array pointer in the
-       * original system table often points to EFI runtime/boot-services data
-       * which is excluded from XNU's physmap after pmap_bootstrap.
-       *
-       * Layout: page+0x000=EFI_SYSTEM_TABLE, page+0x200=EFI_RUNTIME_SERVICES,
-       *         page+0x400=EFI_CONFIGURATION_TABLE[n] */
+      // the config table array also lives in data XNU drops from its physmap, copy it for the RSDP walk
+      // layout: page+0x000 system table, +0x200 runtime services, +0x400 config table[n]
       if (ctx->st->NumberOfTableEntries > 0 && ctx->st->ConfigurationTable) {
         EFI_CONFIGURATION_TABLE *cfg_copy =
             (EFI_CONFIGURATION_TABLE *)(page + 0x400);
@@ -401,31 +378,21 @@ EFI_STATUS boot_build_args(
         log_info(L"EFI config table: %lu entries copied to 0x%lx\r\n",
                  ctx->st->NumberOfTableEntries, (UINT64)(UINTN)cfg_copy);
 
-        /*
-         * XNU's configuration-table walk (efi_get_cfgtbl_by_guid, reached from
-         * efi_get_rsdp_physaddr) reads the *64-bit* EFI_SYSTEM_TABLE layout
-         * unconditionally - it does not consult boot_args->efiMode the way
-         * efi_init's efi_set_tables_32/64 split does.
-         *
-         * God, I hate Apple sometimes.
-         */
+        // efi_get_cfgtbl_by_guid always reads the 64-bit EFI_SYSTEM_TABLE layout and ignores efiMode
         if (sizeof(VOID *) == 4) {
           UINT8  *st_bytes = (UINT8 *)st_copy;
           UINT8  *wide     = (UINT8 *)(page + 0x800);
           UINTN   entries  = ctx->st->NumberOfTableEntries;
           UINTN   i;
 
-          /* One page is allocated for all of this, so the widened array has
-           * 0x1000 - 0x800 bytes to live in. Firmware reports ~10 entries;
-           * refuse rather than run off the page if that ever grows. */
+          // the widened array gets 0x1000 - 0x800 bytes of the one page, firmware reports ~10 entries
           if (entries > (0x1000 - 0x800) / 24) {
             serial_trace((CONST CHAR8 *)"WARNING cfg entries exceed page, clamping ",
                          (UINT64)entries);
             entries = (0x1000 - 0x800) / 24;
           }
 
-          /* Widen each entry to the 64-bit layout: GUID (16) + 8-byte
-           * VendorTable, giving the 24-byte stride the walk steps by. */
+          // widen each entry to GUID (16) + 8-byte VendorTable, the 24-byte stride the walk uses
           for (i = 0; i < entries; i++) {
             UINT8 *src = (UINT8 *)ctx->st->ConfigurationTable +
                          i * sizeof(EFI_CONFIGURATION_TABLE);
@@ -433,7 +400,7 @@ EFI_STATUS boot_build_args(
             UINTN  b;
             UINT64 vendor_table;
 
-            for (b = 0; b < 16; b++)      /* VendorGuid */
+            for (b = 0; b < 16; b++)      // VendorGuid
               dst[b] = src[b];
 
             vendor_table = (UINT64)(UINTN)((EFI_CONFIGURATION_TABLE *)src)->VendorTable;
@@ -441,7 +408,7 @@ EFI_STATUS boot_build_args(
               dst[16 + b] = (UINT8)(vendor_table >> (8 * b));
           }
 
-          /* The 64-bit aliases, written past the 32-bit struct's end. */
+          // the 64-bit aliases, written past the 32-bit struct's end
           {
             UINT64 wide_entries = (UINT64)entries;
             UINT64 wide_table   = (UINT64)(UINTN)wide;
@@ -453,13 +420,8 @@ EFI_STATUS boot_build_args(
             }
           }
 
-          /*
-           * Complete the 64-bit presentation. XNU's 64-bit path reads only
-           * Hdr, RuntimeServices (0x58), NumberOfTableEntries (0x68) and
-           * ConfigurationTable (0x70), so aliasing those is enough to make the
-           * table readable as 64-bit; the 32-bit fields below 0x48 stay put
-           * and do not collide.
-           */
+          // XNU's 64-bit path reads only Hdr, RuntimeServices (0x58), NumberOfTableEntries (0x68), ConfigurationTable (0x70)
+          // aliasing those is enough, and the 32-bit fields below 0x48 do not collide
           {
             UINT64 rt_va = 0xFFFFFF8000000000ULL | (UINT64)(UINTN)rt_copy;
             UINTN  b;
@@ -467,8 +429,7 @@ EFI_STATUS boot_build_args(
             for (b = 0; b < 8; b++)
               st_bytes[0x58 + b] = (UINT8)(rt_va >> (8 * b));
 
-            /* Every consumer CRCs HeaderSize bytes, so it has to cover the
-             * aliases now that they carry meaning. */
+            // every consumer CRCs HeaderSize bytes, so it has to cover the aliases
             st_copy->Hdr.HeaderSize = 0x78;
           }
 
@@ -478,10 +439,8 @@ EFI_STATUS boot_build_args(
         }
       }
 
-      /* Recompute the EFI_SYSTEM_TABLE CRC32 after modifying RuntimeServices
-       * and ConfigurationTable. XNU verifies CRC32 in both efi_set_tables_64
-       * and efi_get_cfgtbl_by_guid; a stale checksum makes both return early,
-       * breaking ACPI RSDP lookup and EFI runtime services setup. */
+      // efi_set_tables_64 and efi_get_cfgtbl_by_guid return early on a stale CRC32
+      // that breaks the RSDP lookup and runtime services, so recompute it after the edits
       {
         UINT32 new_crc = 0;
         st_copy->Hdr.CRC32 = 0;
@@ -500,9 +459,7 @@ EFI_STATUS boot_build_args(
                (UINT64)(UINTN)ctx->st);
     }
 
-    /* Record physical page range for runtime-flagged descriptors.
-     * Virtual page start is filled in after SetVirtualAddressMap in
-     * exit_boot_services_retry once we know the actual virtual addresses. */
+    // record the physical range of runtime descriptors, the virtual start is filled in after SetVirtualAddressMap
     {
       UINT8 *map = (UINT8 *)state->memory_map;
       UINT32 desc_sz = (UINT32)state->descriptor_size;
@@ -523,7 +480,7 @@ EFI_STATUS boot_build_args(
       if (min_pg < max_pg) {
         args->efiRuntimeServicesPageStart = min_pg;
         args->efiRuntimeServicesPageCount = max_pg - min_pg;
-        /* efiRuntimeServicesVirtualPageStart is set after SVAM. */
+        // efiRuntimeServicesVirtualPageStart is set after SVAM
       }
     }
 
@@ -547,13 +504,7 @@ EFI_STATUS boot_build_args(
   args->Revision = kBootArgsRevision1;
   args->Version  = kBootArgsVersion;
 
-  /*
-   * This is 64 even on 32-bit platforms.
-   *
-   * The reason behind this is because 32-bit EFI in XNU has rotted heavily,
-   * and if PureDarwin ever decides to implement decompression in xnu-loader to
-   * boot Apple kernels, this allows for that.
-   */
+  // 64 even on 32-bit: XNU's 32-bit EFI path has rotted, and this keeps room for booting Apple kernels later
   args->efiMode = kBootArgsEfiMode64;
   args->debugMode = 0;
   args->flags = kBootArgsFlagBlackBg | kBootArgsFlagLoginUI;
@@ -580,18 +531,16 @@ EFI_STATUS boot_build_args(
   args->KC_hdrs_vaddr = 0;
   args->kslide = ctx->kslide;
 
-  /* FSBFrequency: Ivy Bridge-E (Mac Pro 6,1) uses 100 MHz BCLK.
-   * XNU's tsc_init reads this from boot_args if the DT is unavailable. */
+  // FSBFrequency: Ivy Bridge-E (Mac Pro 6,1) uses a 100 MHz BCLK
+  // XNU's tsc_init reads this from boot_args if the DT is unavailable
   args->FSBFrequency = 100000000ULL;
 
-  /* pciConfigSpaceBaseAddress / StartBus / EndBus: from ACPI MCFG.
-   * boot.efi reads MCFG[0] allocation structure at offset +44. */
+  // pciConfigSpaceBaseAddress / StartBus / EndBus from ACPI MCFG, as boot.efi reads MCFG[0] at +44
   {
     UINT64 mcfg = acpi_find_table(ctx, "MCFG");
     if (mcfg) {
-      /* MCFG allocation structure starts at offset 44 (36 header + 8 reserved).
-       * BaseAddress[8] at +44, SegmentGroup[2] at +52, StartBus[1] at +54,
-       * EndBus[1] at +55. */
+      // MCFG allocation at +44 (36 header + 8 reserved): BaseAddress[8] +44, SegmentGroup[2] +52
+      // StartBus[1] +54, EndBus[1] +55
       args->pciConfigSpaceBaseAddress   = *(UINT64 *)(UINTN)(mcfg + 44);
       args->pciConfigSpaceStartBusNumber = *(UINT8  *)(UINTN)(mcfg + 54);
       args->pciConfigSpaceEndBusNumber   = *(UINT8  *)(UINTN)(mcfg + 55);
@@ -626,15 +575,8 @@ EFI_STATUS boot_build_args(
   return EFI_SUCCESS;
 }
 
-/*
- * Locate the firmware's GOP and settle on a linear mode, reporting the result
- * in width/height/stride/base. found is left FALSE for every "no display here"
- * outcome - no GOP at all, or only Blt-only modes - which is not an error: XNU
- * boots fine on the serial console with v_display zeroed.
- *
- * Split out from boot_fill_video() because arm64's Boot_Video is the same six
- * fields at 64 bits wide, so only the probe can be shared, not the assignment.
- */
+// find the GOP and settle on a linear mode, found stays FALSE when there is no usable display
+// XNU boots on serial with v_display zeroed, and only the probe is shared with arm64's wider Boot_Video
 static EFI_STATUS boot_probe_video(
     AppContext *ctx,
     const CHAR8 *cmdline,
@@ -654,22 +596,15 @@ static EFI_STATUS boot_probe_video(
       NULL,
       (VOID **)&gop);
 
-  /* No GOP (headless firmware, no display attached, UGA-only board, etc.):
-   * leave args->Video/VideoV1 zeroed (v_display=0) and continue - XNU boots
-   * fine on the serial console alone (serial=3 in the boot-args cmdline)
-   * without a framebuffer. Only actual protocol/mode errors after a GOP was
-   * located are treated as fatal, since those indicate a broken GOP rather
-   * than its absence. */
+  // no GOP leaves Video/VideoV1 zeroed and XNU boots on the serial console
+  // only protocol or mode errors after a GOP was found are fatal
   if (EFI_ERROR(status) || !gop || !gop->Mode || !gop->Mode->Info) {
     log_info(L"boot_probe_video: no usable GOP (%r), continuing headless\r\n", status);
     return EFI_SUCCESS;
   }
 
-  /* XNU needs a LINEAR framebuffer.  The firmware's current GOP mode is
-   * normally the native panel resolution with a linear framebuffer, so keep it
-   * when it is RGBX(0)/BGRX(1).  Only if the current mode is BltOnly/bitmask
-   * (no CPU-addressable framebuffer) do we search for the highest-resolution
-   * linear mode and switch to it. */
+  // XNU needs a linear framebuffer: keep the current mode if it is RGBX(0)/BGRX(1)
+  // otherwise switch to the highest-resolution linear mode
   {
     EFI_GRAPHICS_PIXEL_FORMAT curfmt = gop->Mode->Info->PixelFormat;
     BOOLEAN cur_linear =
@@ -677,7 +612,7 @@ static EFI_STATUS boot_probe_video(
          curfmt == PixelBlueGreenRedReserved8BitPerColor);
 
     if (!cur_linear) {
-      UINT32 best_mode = gop->Mode->MaxMode; /* sentinel = none found */
+      UINT32 best_mode = gop->Mode->MaxMode; // sentinel = none found
       UINT64 best_px   = 0;
       for (UINT32 m = 0; m < gop->Mode->MaxMode; m++) {
         EFI_GRAPHICS_OUTPUT_MODE_INFORMATION *mi = NULL;
@@ -755,10 +690,8 @@ EFI_STATUS boot_fill_video(
   args->Video.v_height   = (UINT32)vi.height;
   args->Video.v_depth    = (UINT32)vi.depth;
   args->Video.v_rotate   = 0;
-  /* ARM reaches PE_create_console() after kernel_map exists. XNU therefore
-   * interprets an untagged v_baseAddr as an already-mapped kernel VA; bit 0
-   * is its explicit "physical address, map this" tag (initialize_screen()
-   * masks the low two bits before ml_io_map_unmappable()). */
+  // ARM reaches PE_create_console() after kernel_map exists and treats an untagged v_baseAddr as a mapped VA
+  // bit 0 tags it physical, initialize_screen() masks the low two bits before ml_io_map_unmappable()
   args->Video.v_baseAddr = vi.base_addr | 1ULL;
 
   // the kernel reads the 64-bit Video above, VideoV1 is only for old kernels and can't hold a high framebuffer
@@ -776,11 +709,7 @@ EFI_STATUS boot_fill_video(
 }
 
 #if defined(__aarch64__) || defined(__riscv)
-/*
- * arm64's Boot_Video is 64-bit throughout and has no VideoV1 companion, so it
- * can carry a framebuffer anywhere in the address space without the 4GB
- * truncation the x86 struct suffers.
- */
+// arm64's Boot_Video is 64-bit throughout with no VideoV1, so the framebuffer can sit above 4GB
 EFI_STATUS arm64_boot_fill_video(
     AppContext *ctx,
     arm64_boot_args *args)
@@ -796,10 +725,8 @@ EFI_STATUS arm64_boot_fill_video(
     return status;
 
   args->Video.v_baseAddr = vi.base_addr;
-  /* ARM's PE_create_console() treats zero as "no graphics console" and any
-   * nonzero value as a framebuffer-backed console. Preserve FB_TEXT_MODE here
-   * just as the x86 handoff does; translating it to zero made verbose ARM
-   * boots discard an otherwise valid GOP framebuffer. */
+  // ARM's PE_create_console() treats zero as no graphics console, so keep FB_TEXT_MODE as x86 does
+  // zeroing it made verbose ARM boots discard a valid GOP framebuffer
   args->Video.v_display  = vi.display;
   args->Video.v_rowBytes = vi.row_bytes;
   args->Video.v_width    = vi.width;
@@ -808,7 +735,7 @@ EFI_STATUS arm64_boot_fill_video(
 
   return EFI_SUCCESS;
 }
-#endif /* __aarch64__ */
+#endif // __aarch64__
 
 VOID boot_free_args(
     AppContext *ctx,
@@ -864,22 +791,15 @@ VOID boot_log_args(BootArgsState *state) {
 }
 
 
-/*
- * Sort the EFI memory map ascending by PhysicalStart, in place.
- *
- * boot.efi calls SortMemoryMap around SetVirtualAddressMap; an ordered map is
- * what XNU's efi_init walks and lets us assign a single monotonically-increasing
- * packed virtual range.  Runs AFTER ExitBootServices, so it must not use any
- * BootServices call, CopyMem here is the loader's own XnuCopyMem.  descriptor
- * records are ~48 bytes; guard against anything larger than the temp buffer.
- */
+// sort the memory map by PhysicalStart in place, as boot.efi does around SetVirtualAddressMap
+// runs after ExitBootServices so only XnuCopyMem, and descriptors larger than tmp are left alone
 static VOID boot_sort_memory_map(UINT8 *map, UINTN map_sz, UINTN desc_sz) {
   if (!map || desc_sz == 0)
     return;
   UINTN n = map_sz / desc_sz;
   UINT8 tmp[512];
   if (desc_sz > sizeof(tmp))
-    return; /* would overflow tmp; leave unsorted rather than corrupt */
+    return; // would overflow tmp, leave it unsorted
 
   for (UINTN i = 1; i < n; i++) {
     CopyMem(tmp, map + i * desc_sz, desc_sz);
@@ -911,11 +831,7 @@ EFI_STATUS exit_boot_services_retry(
 
   boot_update_args_memory_map(ctx, state);
 
-  /*
-   * Bounded so a firmware that never validates our key fails loudly instead of
-   * spinning here forever with no output, which is indistinguishable from a
-   * dead machine.
-   */
+  // bounded so firmware that never validates our key fails loudly instead of looking like a dead machine
   UINTN attempt = 0;
   for (attempt = 0; attempt < EBS_MAX_ATTEMPTS; attempt++) {
     UINTN map_size = state->memory_map_buf.pages << EFI_PAGE_SHIFT;
@@ -951,7 +867,7 @@ EFI_STATUS exit_boot_services_retry(
       return status;
     }
 
-    /* Update args while interrupts are still off - no UEFI calls. */
+    // update args while interrupts are still off, no UEFI calls
     state->memory_map_key = key;
     state->memory_map_size = map_size;
     state->descriptor_size = desc_size;
@@ -974,9 +890,8 @@ EFI_STATUS exit_boot_services_retry(
       fb_stripe(4, 0xffffffff);
 #endif
       #if defined(XNU_LOADER_PLATFORM_SC8280XP)
-        /* arm64 XNU never calls EFI runtime services, so the packing and 
-        * SetVirtualAddressMap below serve nothing here. On the X13s the handoff
-        * stalled in them. Firmware keeps its physical mapping. */
+        // arm64 XNU never calls EFI runtime services, and the X13s handoff stalled in SetVirtualAddressMap
+        // firmware keeps its physical mapping
         return EFI_SUCCESS;
       #endif
       EFI_RUNTIME_SERVICES *rt = ctx->st->RuntimeServices;
@@ -989,24 +904,8 @@ EFI_STATUS exit_boot_services_retry(
       fb_stripe(7, 0xffff8000);
 #endif
 
-      /*
-       * Pack base = 2MB-aligned first VA above the kernel image, then EXTEND
-       * ksize so XNU's physfree (= kaddr + ksize) covers the packed range.
-       * XNU only keeps bootstrap page tables for [0, physfree), Idle_PTs_release
-       * frees the rest before efi_init runs, so runtime VAs MUST live below
-       * physfree.  By growing ksize we make the runtime region "part of the
-       * kernel": its PT pages survive, its PTEs are identity-filled by pstart,
-       * and efi_init remaps them to the real runtime physical pages.  This is
-       * boot.efi's AllocKernelMem-region trick without physically moving pages.
-       */
-      /*
-       * IMPORTANT: state->args->kaddr here is the STAGING host_base (high RAM,
-       * ~0x7A8B4000) where segments were parked, NOT where XNU runs.  main.c
-       * copies the image to the SLID base 0x100000 + kslide AFTER EBS and sets
-       * args->kaddr to that.  XNU derives physfree and its bootstrap page
-       * tables from that slid base, so the runtime VA window MUST be computed
-       * relative to it, otherwise pmap_map_bd sees VAs with no page table.
-       */
+      // XNU keeps bootstrap page tables only below physfree, so pack runtime VAs above the slid kernel
+      // (0x100000 + kslide, kaddr is still staging here) and grow ksize over them, boot.efi's AllocKernelMem trick
       UINT64 kaddr    = 0x100000ULL + ctx->kslide;
       UINT64 va_base  = XNU_RT_VA_BASE;
 
@@ -1030,7 +929,7 @@ EFI_STATUS exit_boot_services_retry(
         if (vpg < rmin_virt_pg) rmin_virt_pg = vpg;
       }
 
-      /* Grow ksize so physfree covers the packed runtime region (2MB-rounded). */
+      // grow ksize so physfree covers the packed runtime region (2MB-rounded)
       UINT64 new_kend = (va_cursor + 0x1FFFFFULL) & ~0x1FFFFFULL;
 #if defined(PD_ARCH_X86)
       // physfree also covers the boot-info block above the window, as it did when the block sat below it
@@ -1046,9 +945,8 @@ EFI_STATUS exit_boot_services_retry(
       // some firmware never returns from SetVirtualAddressMap with the window at 0x4200000, so it stays
       // at 0x3200000 and a window that would reach the boot-info block goes without runtime services
       if (va_cursor > 0x3E800000ULL || va_cursor > XNU_BOOTINFO_BASE) {
-        // the runtime regions do not fit below the kernel's early page tables, as on boards whose firmware
-        // marks large device windows runtime. the kernel runs without runtime services then, as Linux's
-        // efi=noruntime: nothing is marked runtime for it to map, and the copied runtime table fails its signature
+        // runtime regions too big for the early page tables (firmware marking device windows runtime)
+        // the kernel then runs without runtime services, like Linux efi=noruntime
         serial_trace((CONST CHAR8 *)"runtime VA window passes NKPT edge 0x3E800000, no runtime services, cursor ",
                      va_cursor);
 #if defined(PD_ARCH_X86)
@@ -1078,8 +976,7 @@ EFI_STATUS exit_boot_services_retry(
                                (EFI_MEMORY_DESCRIPTOR *)rmap);
 
 #if defined(LEGACY_BIOS)
-      /* This table was pinned before SVAM, so update its function pointers to
-       * the virtual mapping selected for the shim's runtime image. */
+      // this table was pinned before SVAM, so point its functions at the shim's runtime virtual mapping
       legacy_runtime_fixup(
           (EFI_RUNTIME_SERVICES *)(UINTN)state->rt_table_phys);
 #elif defined(PD_ARCH_X86)
@@ -1095,10 +992,7 @@ EFI_STATUS exit_boot_services_retry(
       fb_stripe(6, 0xff0000ff);
 #endif
 
-      /* Update boot_args: virtual page start only.
-       * efiSystemTable was already set to the conventional-memory copy
-       * (tbl_phys) before EBS; that address is in XNU's physmap and
-       * needs no adjustment after SVAM. */
+      // only the virtual page start changes, efiSystemTable is already the physmap copy from before EBS
       if (state->args) {
         if (rmin_virt_pg != ~0ULL)
           state->args->efiRuntimeServicesVirtualPageStart = rmin_virt_pg;
@@ -1110,8 +1004,7 @@ EFI_STATUS exit_boot_services_retry(
     if (mask_irqs)
       IRQ_ENABLE();
 
-    /* Reporting happens here, with interrupts back on and the window closed,
-     * so the diagnostics cannot themselves widen the race being diagnosed. */
+    // report here with interrupts back on, so the diagnostics cannot widen the race they describe
     serial_trace((CONST CHAR8 *)"ExitBootServices rejected, status ",
                  (UINT64)status);
     serial_trace((CONST CHAR8 *)"  key       ", (UINT64)key);
@@ -1171,14 +1064,13 @@ EFI_STATUS arm64_boot_build_args(
   args->physBase = phys_base;
   args->memSize = mem_size;
   args->topOfKernelData = top_of_kernel_data;
-  args->machineType = 0; /* unused by this kernel's pe_arm_init path */
-  /* Virtual, not physical: pexpert/arm/pe_init.c hands deviceTreeP straight to
-   * SecureDTInit with no ptov, so iBoot's contract is a kernel VA. The DT sits
-   * below topOfKernelData, so arm_vm_init has it mapped at virtBase + delta. */
+  args->machineType = 0; // unused by this kernel's pe_arm_init path
+  // pe_init.c hands deviceTreeP to SecureDTInit with no ptov, so iBoot's contract is a kernel VA
+  // the DT sits below topOfKernelData, mapped at virtBase + delta
   args->deviceTreeP = virt_base + (device_tree_phys - phys_base);
   args->deviceTreeLength = device_tree_len;
   args->bootFlags = 0;
-  args->memSizeActual = 0; /* 0 == "same as memSize", per real XNU's convention */
+  args->memSizeActual = 0; // 0 == "same as memSize", per XNU's convention
 
   if (cmdline) {
     UINTN len = 0;
@@ -1187,9 +1079,8 @@ EFI_STATUS arm64_boot_build_args(
     args->CommandLine[len] = '\0';
   }
 
-  /* After CommandLine: the probe reads -v from it to pick text vs graphics
-   * mode. Leaving Video zeroed (v_display = 0) is what happens when there is
-   * no linear framebuffer, and is how this booted before - serial only. */
+  // after CommandLine: the probe reads -v from it to pick text or graphics mode
+  // zeroed Video (v_display = 0) means serial only when there is no linear framebuffer
   (VOID)arm64_boot_fill_video(ctx, args);
 
   *out_args_buf = args_buf;
@@ -1210,4 +1101,4 @@ VOID arm64_boot_log_args(arm64_boot_args *args)
            args->deviceTreeP, args->deviceTreeLength);
   log_info(L"  CommandLine: %a\r\n", args->CommandLine);
 }
-#endif /* __aarch64__ */
+#endif // __aarch64__

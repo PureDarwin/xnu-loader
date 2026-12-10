@@ -35,7 +35,7 @@ EFI_STATUS dt_build(
     UINT32 *out_size,
     LowMemBuffer *out_buf,
     const CHAR8 *boot_args,
-    UINT64 rt_table_phys);   /* physical addr of EFI_RUNTIME_SERVICES copy in conventional memory */
+    UINT64 rt_table_phys);   // physical addr of EFI_RUNTIME_SERVICES copy in conventional memory
 
 #if defined(__riscv) || defined(__aarch64__)
 // src/devtree-fdt.c: the fdt's nodes in the kernel's format, cells as native words

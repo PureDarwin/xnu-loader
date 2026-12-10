@@ -5,10 +5,8 @@
 #include <efilib.h>
 #include <string.h>
 
-/* Firmware CPU family. A 32-bit UEFI implementation runs on the same x86 CPU
- * as a 64-bit one, so port I/O, cli/sti and rdtsc are shared - only pointer
- * width and the kernel handoff differ. Kept separate from CONFIG_x86_64, which
- * describes the kernel being booted rather than the code doing the booting. */
+// firmware CPU family: 32-bit UEFI shares port I/O, cli/sti and rdtsc with 64-bit, only pointers and handoff differ
+// CONFIG_x86_64 describes the kernel being booted
 #if defined(__x86_64__) || defined(__i386__)
 #define PD_ARCH_X86 1
 #endif
@@ -17,23 +15,13 @@
 //#define VERBOSE_BOOT
 //#define KASLR_ENABLED
 
-/*
- * Boot-info block layout (physical addresses).
- *
- * The kernel image lands at [0x100000, ~0x1779000); this block sits above it.
- * Runtime-services VAs are packed above it (see boot.c SVAM) starting at
- * XNU_RT_VA_BASE; ksize is inflated so physfree covers everything.
- *
- * Layout (phys):
- *   [0x100000, ~0x3100000)   kernel image (fileset KC extends this far)
- *   [0x4000000, 0x4020000)   boot-info block (boot_args/tables/DT/memmap)
- *   [0x3200000, va_cursor)   runtime-services VA pack, below the boot-info block; physfree = round_up(va_cursor)
- */
+// boot-info block layout (phys): [0x100000, ~0x3100000) kernel image incl. fileset KC, [0x4000000, 0x4020000) boot-info
+// runtime VAs packed at [0x3200000, va_cursor) below it, ksize inflated so physfree = round_up(va_cursor)
 #if defined(__aarch64__) || defined(__riscv)
 extern EFI_PHYSICAL_ADDRESS g_xnu_bootinfo_base;
 #define XNU_BOOTINFO_BASE       g_xnu_bootinfo_base
 #else
-#define XNU_BOOTINFO_BASE       0x4000000ULL   /* 2MB-aligned, above KC image  */
+#define XNU_BOOTINFO_BASE       0x4000000ULL   // 2MB-aligned, above KC image
 #endif
 #if defined(__riscv)
 // riscv64 xnu runs on 4k pages
@@ -50,19 +38,17 @@ extern EFI_PHYSICAL_ADDRESS g_xnu_bootinfo_base;
 #endif
 #endif
 
-#define XNU_BOOTARGS_PHYS       (XNU_BOOTINFO_BASE + 0x00000) /* 1 page       */
-#define XNU_EFITABLES_PHYS      (XNU_BOOTINFO_BASE + 0x01000) /* 1 page       */
-/* 8 pages: /chosen carries an nvram-proxy-data blob the size of one NVRAM
- * bank, which alone is twice the old 2-page budget. Sits in the hole between
- * the trustcache page and the memory map rather than growing in place, so
- * XNU_ARM64_BOOTARGS_PHYS and XNU_TRUSTCACHE_PHYS keep their addresses. */
+#define XNU_BOOTARGS_PHYS       (XNU_BOOTINFO_BASE + 0x00000) // 1 page
+#define XNU_EFITABLES_PHYS      (XNU_BOOTINFO_BASE + 0x01000) // 1 page
+// 8 pages: /chosen carries an nvram-proxy-data blob of one NVRAM bank, twice the old 2-page budget
+// it sits in the hole before the memory map so the bootargs and trustcache addresses stay put
 #if defined(__aarch64__)
 // a board's own devices come over from its fdt, so arm64 puts the tree after the memory map
 // 1 MB: tegra210's l4t tree (800 nodes) flattens to about 540 KB
-#define XNU_DEVTREE_PHYS        (XNU_BOOTINFO_BASE + 0x20000) /* 256 pages    */
+#define XNU_DEVTREE_PHYS        (XNU_BOOTINFO_BASE + 0x20000) // 256 pages
 #define XNU_DEVTREE_PAGES       256
 #else
-#define XNU_DEVTREE_PHYS        (XNU_BOOTINFO_BASE + 0x06000) /* 8 pages      */
+#define XNU_DEVTREE_PHYS        (XNU_BOOTINFO_BASE + 0x06000) // 8 pages
 #if defined(__riscv)
 // the whole fdt is carried over, so the tree runs up to the end of the block
 #define XNU_DEVTREE_PAGES       24
@@ -71,25 +57,19 @@ extern EFI_PHYSICAL_ADDRESS g_xnu_bootinfo_base;
 #endif
 #endif
 #if defined(__aarch64__) || defined(__riscv)
-#define XNU_ARM64_BOOTARGS_PHYS (XNU_BOOTINFO_BASE + 0x04000) /* 1 page       */
+#define XNU_ARM64_BOOTARGS_PHYS (XNU_BOOTINFO_BASE + 0x04000) // 1 page
 #endif
-#define XNU_TRUSTCACHE_PHYS     (XNU_BOOTINFO_BASE + 0x05000) /* 1 page       */
-#define XNU_MEMMAP_PHYS         (XNU_BOOTINFO_BASE + 0x10000) /* up to 16 pg  */
+#define XNU_TRUSTCACHE_PHYS     (XNU_BOOTINFO_BASE + 0x05000) // 1 page
+#define XNU_MEMMAP_PHYS         (XNU_BOOTINFO_BASE + 0x10000) // up to 16 pg
 #if defined(__aarch64__)
-#define XNU_BOOTINFO_END        (XNU_BOOTINFO_BASE + 0x120000) /* 1.1MB block */
+#define XNU_BOOTINFO_END        (XNU_BOOTINFO_BASE + 0x120000) // 1.1MB block
 #else
-#define XNU_BOOTINFO_END        (XNU_BOOTINFO_BASE + 0x20000) /* 128KB block  */
+#define XNU_BOOTINFO_END        (XNU_BOOTINFO_BASE + 0x20000) // 128KB block
 #endif
-#define XNU_RT_VA_BASE          0x3200000ULL   /* runtime-services VA pack base */
+#define XNU_RT_VA_BASE          0x3200000ULL   // runtime-services VA pack base
 
-/*
- * GNU-EFI 4.x marks CopyMem_1 and SetMem as EFIAPI (__attribute__((ms_abi))),
- * meaning they expect arguments in RCX/RDX/R8 (Windows calling convention).
- * Our code is compiled with the SysV ABI (RDI/RSI/RDX), so every direct call
- * to CopyMem/SetMem from our code has an ABI mismatch and silently does nothing.
- *
- * Override both macros with inline wrappers that use the correct calling convention.
- */
+// GNU-EFI 4.x marks CopyMem_1 and SetMem ms_abi, so direct SysV calls silently do nothing
+// these wrappers use the right calling convention
 #undef CopyMem
 #undef SetMem
 
@@ -118,11 +98,11 @@ typedef struct AppContext {
   UINT64 phys_base;
   EFI_PHYSICAL_ADDRESS kernel_region_base;
   EFI_PHYSICAL_ADDRESS kernel_region_end;
-  /* Page-rounded RAMDisk retained through ExitBootServices. */
+  // page-rounded RAMDisk retained through ExitBootServices
   EFI_PHYSICAL_ADDRESS ramdisk_phys;
   UINT64 ramdisk_size;
 #if defined(__aarch64__)
-  /* Release XNU expects the trust-cache EXTRADATA range below the KC. */
+  // release XNU expects the trust-cache EXTRADATA range below the KC
   EFI_PHYSICAL_ADDRESS trustcache_phys;
   // \trustcache.bin from the ESP (offsets header + modules), and the slot reserved below the KC for it
   VOID *trustcache_data;

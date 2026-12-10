@@ -12,11 +12,7 @@ VOID riscv64_jump_to_xnu(UINT64 entry_phys, UINT64 boot_args_phys, UINT64 hartid
 #endif
 
 #if defined(PD_ARCH_X86)
-/*
- * Switch to `new_sp` and call fn(arg) there. Used to get off the
- * firmware-provided stack before copying the kernel image over low memory,
- * which on some boards contains that very stack.
- */
+// switch to `new_sp` and call fn(arg), to leave the firmware stack before low memory is overwritten
 VOID pd_call_on_stack(VOID *new_sp, VOID (*fn)(VOID *), VOID *arg)
     __attribute__((noreturn));
 #endif

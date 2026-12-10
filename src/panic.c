@@ -55,7 +55,7 @@ VOID boot_save_panic_log(AppContext *ctx) {
   if (root) {
     panic_make_dir(root, L"\\EFI\\PureDarwin");
     panic_make_dir(root, L"\\EFI\\PureDarwin\\Panics");
-    // the first name not already taken, so earlier logs are kept
+    // the first unused name, so earlier logs are kept
     for (n = 1; n < 1000; n++) {
       SPrint(path, sizeof(path), L"\\EFI\\PureDarwin\\Panics\\panic-%d.txt", n);
       if (EFI_ERROR(file_open(root, path, EFI_FILE_MODE_READ, 0, &file)))
@@ -72,7 +72,7 @@ VOID boot_save_panic_log(AppContext *ctx) {
     uefi_call_wrapper(root->Close, 1, root);
   }
 
-  // cleared either way, a log that could not be written must not repeat on every boot
+  // cleared either way, so a log that failed to write never repeats on every boot
   uefi_call_wrapper(rt->SetVariable, 5, pd_panic_name, &pd_panic_guid, attrs, (UINTN)0, NULL);
   app_free_pool(ctx, data);
 }

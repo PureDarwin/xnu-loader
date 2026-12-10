@@ -7,13 +7,13 @@
 
 #define MH_MAGIC_64   0xfeedfacf
 #define MH_EXECUTE    0x2
-#define MH_FILESET    0xc          /* kernel collection (KC) */
+#define MH_FILESET    0xc          // kernel collection (KC)
 #define LC_SEGMENT_64 0x19
 #define LC_UNIXTHREAD 0x5
 #define LC_MAIN       0x80000028
 #define LC_DYSYMTAB   0xb
 
-#define KASLR_SLIDE_GRANULE 0x200000ULL   /* 2 MB per slide unit */
+#define KASLR_SLIDE_GRANULE 0x200000ULL   // 2 MB per slide unit
 
 #define MACHO_MAX_SEGMENTS 256
 #define EFI_PAGE_SHIFT 12
@@ -97,10 +97,10 @@ typedef struct x86_thread_state64 {
 #define ARM_THREAD_STATE64 6
 
 typedef struct arm_thread_state64 {
-  UINT64 x[29]; /* x0-x28 */
-  UINT64 fp;    /* x29 */
-  UINT64 lr;    /* x30 */
-  UINT64 sp;    /* x31 */
+  UINT64 x[29]; // x0-x28
+  UINT64 fp;    // x29
+  UINT64 lr;    // x30
+  UINT64 sp;    // x31
   UINT64 pc;
   UINT32 cpsr;
   UINT32 flags;
@@ -247,21 +247,15 @@ EFI_STATUS macho_get_section_host_info(
     UINT64 *out_size,
     VOID **out_host_addr);
 
-/* Apply KASLR slide to staged segments.
- * Walks LC_DYSYMTAB local relocs in staging, adds kslide to each absolute
- * 64-bit pointer, then increments every segment's phys_target by kslide.
- * Must be called before ExitBootServices while staging memory is accessible. */
+// apply the KASLR slide in staging: += kslide on each local-reloc 64-bit pointer and each phys_target
+// must run before ExitBootServices while staging is accessible
 EFI_STATUS macho_apply_kaslr_slide(
     MachoImage      *image,
     MachoLoadResult *load_result,
     UINT32           kslide);
 
-/* Patch the kernel's EMBEDDED Mach-O header (in __TEXT) by +kslide: every
- * LC_SEGMENT_64 vmaddr and section addr.  XNU rebuilds idlepml4 / the double
- * map / pmap from getsegbynamefromheader() using low32(vmaddr) as the physical
- * frame, so the header must reflect the slid layout or the new page tables map
- * the wrong physical pages (fault on the descriptor tables at the CR3 switch).
- * boot.efi does exactly this while loading __TEXT.  Operates on staging. */
+// slide the kernel's embedded header (segment and section addrs), as boot.efi does while loading __TEXT
+// XNU rebuilds its page tables from low32(vmaddr), unslid it faults on the descriptor tables at the CR3 switch
 EFI_STATUS macho_patch_header_slide(
     MachoImage      *image,
     MachoLoadResult *load_result,

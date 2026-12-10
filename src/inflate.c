@@ -1,6 +1,5 @@
-/* DEFLATE inside gzip (include/inflate.h). Huffman codes decode through a 9-bit
- * table for the common short codes and the canonical-code ranges for the rest;
- * the stream is read LSB first through a 64-bit bit buffer. */
+// DEFLATE inside gzip (include/inflate.h): short Huffman codes decode through a 9-bit table, the
+// rest through the canonical-code ranges, the stream is read LSB first through a 64-bit bit buffer
 #include "inflate.h"
 
 #define FAST_BITS 9
@@ -94,7 +93,7 @@ static UINT32 take(Inflater *z, UINT32 n) {
   return v;
 }
 
-// bits past the end of the input read as zeros here; a code that needs them is rejected
+// bits past the end of the input read as zeros here, a code that needs them is rejected
 static INT32 decode(Inflater *z, CONST Huffman *h) {
   if (z->nbits < 16)
     refill(z);

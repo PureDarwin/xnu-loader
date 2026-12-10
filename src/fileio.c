@@ -197,8 +197,8 @@ EFI_STATUS file_read_all_from_any_volume(
   if (EFI_ERROR(status))
     return status;
 
-  // the volume this loader was started from goes first, so a second install's
-  // kernel and root are not picked up from whichever disk the firmware lists first
+  // the volume this loader started from goes first, so a second install's kernel and root
+  // are never picked up from whichever disk the firmware lists first
   {
     EFI_LOADED_IMAGE *li = NULL;
 
@@ -305,8 +305,7 @@ EFI_STATUS file_read_all_via_tftp(
   }
 
   if (!pxe->Mode->DhcpAckReceived) {
-    /* Firmware netbooted us, so it already ran DHCP itself; if for some
-     * reason no ack was captured there is no server IP to target. */
+    // firmware netbooted us and ran DHCP itself, without a captured ack there is no server IP
     return EFI_NOT_FOUND;
   }
 

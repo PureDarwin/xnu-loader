@@ -18,7 +18,7 @@ typedef struct {
 
   UINT64 ram_base;
 
-  // the arm-io window XNU sees; zero means derive it from the devices below
+  // the arm-io window XNU sees, zero means derive it from the devices below
   UINT64 soc_base, soc_size;
 
   FdtUartKind uart_kind;

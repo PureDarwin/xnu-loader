@@ -6,13 +6,11 @@
 #include "ramlog.h"
 #include <efiprot.h>
 
-/* One NVRAM bank. 0x2000 is the conventional CHRP size and leaves room for the
- * 0x800 common partition plus headers. */
+// one NVRAM bank: 0x2000 is the CHRP size and fits the 0x800 common partition plus headers
 #define XNU_NVRAM_BANK_SIZE 0x2000
 
-/* /defaults serial-device points at /arm-io/uart0. Kept far above the phandles
- * dtc hands out from 1, since an imported board tree brings its own and the
- * kernel takes the first node that matches. */
+// /defaults serial-device points at /arm-io/uart0, kept far above dtc's phandles
+// an imported board tree brings its own and the kernel takes the first match
 #define XNU_LOADER_UART0_PHANDLE 0x7ff00001
 
 #ifndef EFI_RNG_PROTOCOL_GUID
@@ -26,23 +24,13 @@ typedef struct _EFI_RNG_PROTOCOL {
 } EFI_RNG_PROTOCOL;
 #endif
 
-/*
- * Build one blank but *valid* CHRP NVRAM bank.
- *
- * It has to be valid, not merely zeroed. IONVRAMCHRPHandler::unserializeImage
- * bails at validateNVRAMVersion leaving _commonPartitionOffset = 0xFFFFFFFF
- * while _commonPartitionSize keeps its 0x800 constructor default, so
- * unserializeVariables then reads _nvramImage + 0xFFFFFFFF and the kernel takes
- * a data abort with far=0xffffffff. Real iBoot always hands over a valid image,
- * so XNU never guards that path.
- *
- * Layout: a 2-block "nvram" apple header partition, then a "common" partition
- * covering the rest of the bank with an empty (all-zero) variable area.
- */
+// one blank but valid CHRP NVRAM bank: a 2-block "nvram" apple header, then an empty "common" partition
+// a zeroed bank fails validateNVRAMVersion with _commonPartitionOffset left at 0xFFFFFFFF, and
+// unserializeVariables then reads _nvramImage + 0xFFFFFFFF (far=0xffffffff), iBoot never hands one over
 #define CHRP_BLOCK 0x10
 
 static UINT8 chrp_hdr_checksum(const UINT8 *hdr) {
-  /* sum of sig + the len and name bytes, folded to 8 bits; cksum excluded */
+  // sig plus the len and name bytes, folded to 8 bits, the checksum byte itself excluded
   UINT16 sum = hdr[0];
   for (UINTN i = 2; i < CHRP_BLOCK; i++)
     sum += hdr[i];
@@ -67,16 +55,16 @@ static VOID chrp_build_blank_bank(UINT8 *bank, UINTN size) {
 
   SetMem(bank, size, 0);
 
-  /* apple_nvram_header: chrp(16) + adler(4) + generation(4) + padding(8) */
-  bank[0] = 0x5a;                       /* sig */
-  bank[2] = 2; bank[3] = 0;             /* len, in 16-byte blocks */
+  // apple_nvram_header: chrp(16) + adler(4) + generation(4) + padding(8)
+  bank[0] = 0x5a;                       // sig
+  bank[2] = 2; bank[3] = 0;             // len, in 16-byte blocks
   for (i = 0; hdr_name[i]; i++)
     bank[4 + i] = (UINT8)hdr_name[i];
   bank[1] = chrp_hdr_checksum(bank);
-  /* generation at +20; adler at +16 is filled in last, over [+20, size) */
+  // generation at +20, the adler at +16 is filled in last over [+20, size)
   bank[20] = 1;
 
-  /* common partition fills the remainder */
+  // the common partition fills the rest
   {
     UINT8 *com = bank + 2 * CHRP_BLOCK;
     UINT16 blocks = (UINT16)((size - 2 * CHRP_BLOCK) / CHRP_BLOCK);
@@ -220,12 +208,8 @@ static void dt_prop_u32(AppContext *ctx, DeviceTreeNode *node, const CHAR8 *name
   dt_prop(ctx, node, name, &val, 4);
 }
 
-/*
- * SMBIOS system UUID -> /options platform-uuid.
- *
- * XNU's IOPlatformExpertDevice::generatePlatformUUID() reads a 16-byte
- * "platform-uuid" OSData from /options on x86_64
- */
+// the SMBIOS system UUID, for the 16-byte /options platform-uuid that
+// IOPlatformExpertDevice::generatePlatformUUID() reads on x86_64
 static BOOLEAN smbios_system_uuid(AppContext *ctx, UINT8 out[16]) {
   static const EFI_GUID smbios_guid  =
     {0xeb9d2d31,0x2d88,0x11d3,{0x9a,0x16,0x00,0x90,0x27,0x3f,0xc1,0x4d}};
@@ -241,7 +225,7 @@ static BOOLEAN smbios_system_uuid(AppContext *ctx, UINT8 out[16]) {
     if (!ep) continue;
 
     if (!CompareMem(&e->VendorGuid, &smbios3_guid, sizeof(EFI_GUID))) {
-      /* SMBIOS 3.x entry point: "_SM3_", 8-byte table address at 0x10. */
+      // SMBIOS 3.x entry point: "_SM3_", 8-byte table address at 0x10
       if (ep[0]=='_' && ep[1]=='S' && ep[2]=='M' && ep[3]=='3' && ep[4]=='_') {
         UINT64 addr = 0;
         CopyMem(&addr, ep + 0x10, sizeof(addr));
@@ -252,7 +236,7 @@ static BOOLEAN smbios_system_uuid(AppContext *ctx, UINT8 out[16]) {
         break;
       }
     } else if (!CompareMem(&e->VendorGuid, &smbios_guid, sizeof(EFI_GUID))) {
-      /* SMBIOS 2.x entry point: "_SM_", 4-byte table address at 0x18. */
+      // SMBIOS 2.x entry point: "_SM_", 4-byte table address at 0x18
       if (ep[0]=='_' && ep[1]=='S' && ep[2]=='M' && ep[3]=='_') {
         UINT32 addr = 0;
         CopyMem(&addr, ep + 0x18, sizeof(addr));
@@ -260,14 +244,14 @@ static BOOLEAN smbios_system_uuid(AppContext *ctx, UINT8 out[16]) {
         CopyMem(&len, ep + 0x16, sizeof(len));
         tables = (UINT8 *)(UINTN)addr;
         tables_len = len;
-        /* keep looking: prefer a 3.x entry point if one also exists */
+        // keep looking, a 3.x entry point wins when there is one too
       }
     }
   }
 
   if (!tables || tables_len < 4) return FALSE;
 
-  /* Walk the structure table for Type 1 (System Information). */
+  // walk the structure table for type 1 (system information)
   UINT8 *p   = tables;
   UINT8 *end = tables + tables_len;
   while (p + 4 <= end) {
@@ -276,18 +260,18 @@ static BOOLEAN smbios_system_uuid(AppContext *ctx, UINT8 out[16]) {
     if (hdr < 4) break;
     if (p + hdr > end) break;
 
-    if (type == 127) break;                  /* end-of-table */
-    if (type == 1 && hdr >= 0x18) {          /* UUID lives at offset 0x08 */
+    if (type == 127) break;                  // end-of-table
+    if (type == 1 && hdr >= 0x18) {          // UUID at offset 0x08
       UINT8 *u = p + 0x08;
-      /* Reject the all-zero / all-ones "not settable" encodings. */
+      // all-zero and all-ones mean "not settable"
       BOOLEAN all0 = TRUE, all1 = TRUE;
       for (UINTN i = 0; i < 16; i++) {
         if (u[i] != 0x00) all0 = FALSE;
         if (u[i] != 0xFF) all1 = FALSE;
       }
       if (!all0 && !all1) {
-        /* SMBIOS >= 2.6 stores the first three fields little-endian; swap them
-         * so the value matches what the host reports for this machine. */
+        // SMBIOS >= 2.6 stores the first three fields little-endian, swapped so the value
+        // matches what the host reports for this machine
         out[0]=u[3]; out[1]=u[2]; out[2]=u[1]; out[3]=u[0];
         out[4]=u[5]; out[5]=u[4];
         out[6]=u[7]; out[7]=u[6];
@@ -296,7 +280,7 @@ static BOOLEAN smbios_system_uuid(AppContext *ctx, UINT8 out[16]) {
       }
     }
 
-    /* Skip the formatted area, then the string set (double NUL terminated). */
+    // skip the formatted area, then the double-NUL-terminated string set
     p += hdr;
     while (p + 1 < end && !(p[0] == 0 && p[1] == 0)) p++;
     p += 2;
@@ -304,13 +288,9 @@ static BOOLEAN smbios_system_uuid(AppContext *ctx, UINT8 out[16]) {
   return FALSE;
 }
 
-/* Parse "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" into 16 raw bytes. */
-/*
- * ACPI MADT ("APIC") lists one GICC entry per CPU (type 0x0B). Per the ACPI
- * spec the flags are at offset 12 (bit 0 = enabled) and the MPIDR at offset 68;
- * offsets 20 and 40 are the performance interrupt and the GICV base, which is
- * why reading those yielded zero for every CPU. Returns how many were stored.
- */
+// the MPIDR of each GICC entry (type 0x0B) in the ACPI MADT, returns how many were stored
+// flags (bit 0 = enabled) are at offset 12 and the MPIDR at 68, offsets 20 and 40 are the
+// performance interrupt and the GICV base and read as zero for every CPU
 static UINTN acpi_cpu_mpidrs(AppContext *ctx, UINT64 *out, UINTN max) {
   static const EFI_GUID acpi20 = ACPI_20_TABLE_GUID;
   static const EFI_GUID acpi10 = ACPI_TABLE_GUID;
@@ -328,7 +308,7 @@ static UINTN acpi_cpu_mpidrs(AppContext *ctx, UINT64 *out, UINTN max) {
 
   UINT8 *sdt = NULL;
   UINTN entry_size = 0;
-  if (rsdp[15] >= 2) {                       /* revision 2+: XSDT, 8-byte entries */
+  if (rsdp[15] >= 2) {                       // revision 2+: XSDT, 8-byte entries
     UINT64 xsdt = 0;
     CopyMem(&xsdt, rsdp + 24, sizeof(xsdt));
     sdt = (UINT8 *)(UINTN)xsdt;
@@ -499,9 +479,7 @@ static UINT64 rdtsc64_raw(void) {
   return ((UINT64)hi << 32) | lo;
 }
 #elif defined(__aarch64__)
-/* Real, not a stub: CNTVCT_EL0 is arm64's equivalent free-running counter
- * (its rate comes from CNTFRQ_EL0, unlike TSC's calibration dance below,
- * but the raw-read shape matches what callers here want). */
+// CNTVCT_EL0, arm64's free-running counter, ticking at CNTFRQ_EL0
 static UINT64 rdtsc64_raw(void) {
   UINT64 v;
   __asm__ volatile ("mrs %0, cntvct_el0" : "=r"(v));
@@ -532,34 +510,26 @@ static UINT64 estimate_tsc_frequency(AppContext *ctx, UINT64 *initial_tsc) {
   return ((end - start) * 1000000ULL) / usec;
 }
 
-/*
- * Fixed physical page for the XNU flat device tree.
- *
- * Pinned at a known physical address (below 0xF0000) using AllocateMaxAddress.
- * Must survive ExitBootServices and not be in OVMF's DEBUG-fill zone.
- */
-
-/* Format a 16-byte EFI GUID (LE Data1/2/3, BE Data4) as a UUID string.
- * out37 must be at least 37 bytes. */
+// a 16-byte EFI GUID (LE Data1/2/3, BE Data4) as a UUID string, out37 holds at least 37 bytes
 static void fmt_guid_uuid(const UINT8 *g, CHAR8 *out37) {
   static const CHAR8 H[] = "0123456789ABCDEF";
   UINTN i = 0;
-  /* Data1: 4 LE bytes, printed big-endian */
+  // Data1: 4 LE bytes, printed big-endian
   for (int b = 3; b >= 0; b--) { out37[i++]=H[g[b]>>4]; out37[i++]=H[g[b]&0xF]; }
   out37[i++] = '-';
-  /* Data2: 2 LE bytes */
+  // Data2: 2 LE bytes
   out37[i++]=H[g[5]>>4]; out37[i++]=H[g[5]&0xF];
   out37[i++]=H[g[4]>>4]; out37[i++]=H[g[4]&0xF];
   out37[i++] = '-';
-  /* Data3: 2 LE bytes */
+  // Data3: 2 LE bytes
   out37[i++]=H[g[7]>>4]; out37[i++]=H[g[7]&0xF];
   out37[i++]=H[g[6]>>4]; out37[i++]=H[g[6]&0xF];
   out37[i++] = '-';
-  /* Data4[0..1] */
+  // Data4[0..1]
   out37[i++]=H[g[8]>>4]; out37[i++]=H[g[8]&0xF];
   out37[i++]=H[g[9]>>4]; out37[i++]=H[g[9]&0xF];
   out37[i++] = '-';
-  /* Data4[2..7] */
+  // Data4[2..7]
   for (int b = 10; b < 16; b++) { out37[i++]=H[g[b]>>4]; out37[i++]=H[g[b]&0xF]; }
   out37[i] = '\0';
 }
@@ -944,7 +914,7 @@ static BOOLEAN read_ext4_uuid_from_blockio(XnuBlockIoProtocol *bio, CHAR8 uuid_s
   if (part_lba == 0)
     return FALSE;
 
-  /* superblock at partition byte 1024 */
+  // superblock at partition byte 1024
   if (EFI_ERROR(uefi_call_wrapper(bio->ReadBlocks, 5,
                                   bio, media_id, part_lba + 1024 / block_size, block_size, block)))
     return FALSE;
@@ -962,7 +932,7 @@ static UINTN dp_total_size(EFI_DEVICE_PATH *dp) {
   UINTN len = 0;
   while (n && !(n->Type == 0x7F)) {
     UINTN nlen = (UINTN)n->Length[0] | ((UINTN)n->Length[1] << 8);
-    if (nlen < 4) break;                 /* malformed; stop rather than spin */
+    if (nlen < 4) break;                 // malformed, stop rather than spin
     len += nlen;
     n = (EFI_DEVICE_PATH *)((UINT8 *)n + nlen);
   }
@@ -984,18 +954,15 @@ static BOOLEAN dp_is_boot_disk(AppContext *ctx, EFI_HANDLE cand) {
   UINTN cand_len = dp_total_size(cand_dp);
   if (cand_len == 0 || cand_len > dp_total_size(boot_dp)) return FALSE;
 
-  /* The disk handle's path must be a proper prefix of the ESP's path. */
+  // the disk handle's path must be a proper prefix of the ESP's path
   for (UINTN i = 0; i < cand_len; i++) {
     if (((UINT8 *)cand_dp)[i] != ((UINT8 *)boot_dp)[i]) return FALSE;
   }
   return TRUE;
 }
 
-/*
- * The CONTAINER uuid is used, not a volume uuid, because it sits at a fixed
- * offset in a single block; reaching a volume superblock would mean walking
- * the checkpoint ring and an object map here in the loader.
- */
+// the CONTAINER uuid, not a volume uuid: it sits at a fixed offset in one block, while a volume
+// superblock would mean walking the checkpoint ring and an object map here in the loader
 static BOOLEAN read_apfs_uuid_from_blockio(XnuBlockIoProtocol *bio, CHAR8 uuid_str[37]) {
   UINT8 block[512] __attribute__((aligned(512)));
   UINT64 entries_lba;
@@ -1027,7 +994,7 @@ static BOOLEAN read_apfs_uuid_from_blockio(XnuBlockIoProtocol *bio, CHAR8 uuid_s
       return FALSE;
     part_lba = rd64le(block + off + 32);
     if (part_lba == 0)
-      continue;                          /* unused entry */
+      continue;                          // unused entry
 
     if (EFI_ERROR(uefi_call_wrapper(bio->ReadBlocks, 5,
                                     bio, media_id, part_lba, sizeof(block), block)))
@@ -1052,7 +1019,7 @@ static BOOLEAN find_apfs_boot_uuid(AppContext *ctx, CHAR8 uuid_str[37]) {
                                   ByProtocol, &block_io_guid, NULL, &count, &handles)))
     return FALSE;
 
-  /* Prefer the disk we booted from, as the ext4 scan does. */
+  // the disk we booted from first, as the ext4 scan does
   for (UINTN pass = 0; pass < 2; pass++) {
     for (UINTN i = 0; i < count; i++) {
       XnuBlockIoProtocol *bio = NULL;
@@ -1090,7 +1057,7 @@ static BOOLEAN find_ext4_boot_uuid(AppContext *ctx, CHAR8 uuid_str[37]) {
       BOOLEAN on_boot_disk = dp_is_boot_disk(ctx, handles[i]);
 
       if (pass == 0 && !on_boot_disk) continue;
-      if (pass == 1 && on_boot_disk) continue;   /* already tried */
+      if (pass == 1 && on_boot_disk) continue;   // already tried
 
       if (EFI_ERROR(uefi_call_wrapper(ctx->bs->HandleProtocol, 3,
                                       handles[i], &block_io_guid, (VOID **)&bio)))
@@ -1108,9 +1075,8 @@ static BOOLEAN find_ext4_boot_uuid(AppContext *ctx, CHAR8 uuid_str[37]) {
   return FALSE;
 }
 
-/* Try to extract a GPT partition UUID from the boot volume's device path.
- * Looks for a HARDDRIVE_DEVICE_PATH (Type=4, SubType=1) with SignatureType=2.
- * Returns TRUE and fills uuid_str[37] on success. */
+// the GPT partition UUID from the boot volume's device path: a HARDDRIVE_DEVICE_PATH
+// (Type=4, SubType=1) with SignatureType=2, fills uuid_str[37] and returns TRUE when found
 static BOOLEAN dp_get_partition_uuid(AppContext *ctx, CHAR8 uuid_str[37]) {
   if (!ctx->boot_volume) return FALSE;
   static EFI_GUID dp_guid = EFI_DEVICE_PATH_PROTOCOL_GUID;
@@ -1121,11 +1087,11 @@ static BOOLEAN dp_get_partition_uuid(AppContext *ctx, CHAR8 uuid_str[37]) {
   EFI_DEVICE_PATH *n = dp;
   while (!(n->Type == 0x7F && n->SubType == 0xFF)) {
     UINT32 nlen = (UINT32)(n->Length[0] | ((UINT32)n->Length[1] << 8));
-    /* HARDDRIVE_DEVICE_PATH: Type=4, SubType=1, Length=42 */
+    // HARDDRIVE_DEVICE_PATH: Type=4, SubType=1, Length=42
     if (n->Type == 4 && n->SubType == 1 && nlen >= 42) {
       UINT8 *hd = (UINT8 *)n;
       UINT8 sig_type = hd[41];
-      if (sig_type == 2) { /* GPT GUID at hd[24..39] */
+      if (sig_type == 2) { // GPT GUID at hd[24..39]
         fmt_guid_uuid(hd + 24, uuid_str);
         return TRUE;
       }
@@ -1136,16 +1102,15 @@ static BOOLEAN dp_get_partition_uuid(AppContext *ctx, CHAR8 uuid_str[37]) {
 }
 
 #if defined(XNU_LOADER_PLATFORM_SC8280XP)
-/* Interrupt controllers the kernel finds by phandle: the GIC (/arm-io/gic, one cell, the
- * INTID) and the TLMM (two cells, <pin flags>) */
+// interrupt controllers the kernel finds by phandle: the GIC (/arm-io/gic, one cell, the INTID)
+// and the TLMM (two cells, <pin flags>)
 #define SC8280XP_GIC_PHANDLE    0x7ff00002
 #define SC8280XP_TLMM_PHANDLE   0x7ff00003
 #define DT_IRQ_LEVEL_LOW        8
 
-/* The X13s keyboard, TrackPoint and touchpad bus: GENI serial engine i2c@894000
- * and its hid-over-i2c slaves, and the TLMM pins their interrupt lines are on. 
- * The platform expert publishes a nub for each child of a simple-bus. reg values 
- * are CPU physical addresses. */
+// the X13s keyboard, TrackPoint and touchpad bus: GENI serial engine i2c@894000, its hid-over-i2c
+// slaves and the TLMM pins their interrupts are on, reg values are CPU physical addresses
+// the platform expert publishes a nub for each child of a simple-bus
 static DeviceTreeNode *sc8280xp_soc(AppContext *ctx) {
   static const struct {
     const CHAR8 *name;
@@ -1168,7 +1133,7 @@ static DeviceTreeNode *sc8280xp_soc(AppContext *ctx) {
   dt_prop_u32(ctx, soc, "#address-cells", 2);
   dt_prop_u32(ctx, soc, "#size-cells", 2);
 
-  /* summary interrupt: SPI 208, INTID 240 */
+  // summary interrupt: SPI 208, INTID 240
   dt_prop_str(ctx, tlmm, "name", "pinctrl@f100000");
   dt_prop_str(ctx, tlmm, "compatible", "qcom,sc8280xp-tlmm");
   dt_prop(ctx, tlmm, "reg", tlmm_reg, sizeof(tlmm_reg));
@@ -1218,8 +1183,7 @@ EFI_STATUS dt_build(
   if (!ctx || !out_blob || !out_size || !out_buf || !boot_args)
     return EFI_INVALID_PARAMETER;
 
-  /* Allocate 8 KB for the DT blob in the fixed boot-info block (>= 0x100000 so
-   * it survives XNU's pmap_lowmem_finalize; see boot.h XNU_BOOTINFO_BASE). */
+  // 8 KB for the DT blob in the boot-info block (>= 0x100000), it survives pmap_lowmem_finalize
   EFI_PHYSICAL_ADDRESS dt_addr = XNU_DEVTREE_PHYS;
   EFI_STATUS status = uefi_call_wrapper(ctx->bs->AllocatePages, 4,
       AllocateAddress,
@@ -1236,16 +1200,15 @@ EFI_STATUS dt_build(
   SetMem(dt_base, dt_size, 0);
 
   DeviceTreeNode *chosen = dt_create_node(ctx);
-  /* Kept at function scope so the /options platform-uuid fallback below can
-   * reuse it; the uuid_str that computes it is scoped to an inner block. */
+  // function scope so the /options platform-uuid fallback below can reuse it
   CHAR8 boot_uuid_str[37];
   boot_uuid_str[0] = '\0';
 
   dt_prop_str(ctx, chosen, "name", "chosen");
   dt_prop_str(ctx, chosen, "boot-args", boot_args);
 
-  /* kmutil panics "failed to get manifest properties" without /chosen/manifest-properties,
-   * then "non-sensical crypto hash method" without crypto-hash-method. */
+  // kmutil panics "failed to get manifest properties" without /chosen/manifest-properties
+  // and "non-sensical crypto hash method" without crypto-hash-method
   {
     DeviceTreeNode *manifest = dt_create_node(ctx);
     dt_prop_str(ctx, manifest, "name", "manifest-properties");
@@ -1254,17 +1217,16 @@ EFI_STATUS dt_build(
     dt_prop_str(ctx, chosen, "crypto-hash-method", "sha2-384");
   }
 
-  /* arm64 IOPlatformExpertDevice::generatePlatformUUID hashes these two; without them
-   * IOPlatformUUID is never published and gethostuuid (opendirectoryd) blocks forever. */
+  // generatePlatformUUID hashes these two, without them IOPlatformUUID never appears
+  // and gethostuuid (opendirectoryd) blocks forever
   {
     static const UINT8 unique_chip_id[8] = { 0x50, 0x44, 0x56, 0x4d, 0x00, 0x00, 0x00, 0x01 };
     dt_prop(ctx, chosen, "unique-chip-id", unique_chip_id, sizeof(unique_chip_id));
     dt_prop_u32(ctx, chosen, "chip-id", 0xfe00);
   }
 
-  /* arm64 xnu (CONFIG_CSR_FROM_DT) takes its SIP configuration from the local
-   * boot policy at /chosen/asmb: lp-sip0 is the csr_config word, lp-sip1 the
-   * "unauthenticated root allowed" bit (kern_csr.c csr_bootstrap). */
+  // arm64 xnu (CONFIG_CSR_FROM_DT) reads SIP from /chosen/asmb: lp-sip0 is csr_config
+  // lp-sip1 the "unauthenticated root allowed" bit (kern_csr.c csr_bootstrap)
   {
     UINT32 csr;
     if (boot_cmdline_csr_config(boot_args, &csr)) {
@@ -1276,14 +1238,8 @@ EFI_STATUS dt_build(
     }
   }
 
-  /* IODTNVRAM obtains its backing-store geometry from /chosen. xnu 12377 wants
-   * the bank triple, not just the old nvram-total-size, and
-   * IODTNVRAMFormatHandler::getNVRAMProperties fails the whole handler if any
-   * one is missing - which reaches XNU as a bare
-   * "IONVRAMCHRPHandler creation failed" panic. nvram-proxy-data must be
-   * exactly nvram-bank-size bytes or CHRP init rejects the length. A blank
-   * image is fine: it fails isValidImage (so we get the CHRP handler, not V3)
-   * and unserializeImage only logs. */
+  // xnu 12377 needs the whole bank triple in /chosen or panics "IONVRAMCHRPHandler creation failed"
+  // nvram-proxy-data must be exactly nvram-bank-size, a blank image still gets the CHRP handler
   {
     static UINT8 nvram_blank[XNU_NVRAM_BANK_SIZE];
     chrp_build_blank_bank(nvram_blank, sizeof(nvram_blank));
@@ -1294,16 +1250,12 @@ EFI_STATUS dt_build(
     dt_prop(ctx, chosen, "nvram-proxy-data", nvram_blank, sizeof(nvram_blank));
   }
 
-  /* ml_unsafe_kernel_text_init() (osfmk/arm64/machine_routines.c) reads this
-   * and leaves _unsafe_kernel_text_initialized false when it is absent, so
-   * ml_unsafe_kernel_text() then trips its own assert on DEVELOPMENT/DEBUG.
-   * Zero means "CTRR will not be enabled", which is the truth here: QEMU virt
-   * has no CTRR/KTRR and the board is built NO_MONITOR. */
+  // ml_unsafe_kernel_text_init() asserts on DEVELOPMENT/DEBUG when this is absent
+  // zero says CTRR stays off, true for QEMU virt built NO_MONITOR
   dt_prop_u32(ctx, chosen, "kernel-ctrr-to-be-enabled", 0);
 
-  /* boot-uuid / apfs-preboot-uuid: prefer an explicit root UUID.  The EFI
-   * image is loaded from the ESP, so the boot-volume device path is usually
-   * not the Darwin root volume and must not become a strict root match. */
+  // boot-uuid / apfs-preboot-uuid: prefer an explicit root UUID
+  // the ESP's device path is usually some other volume and must never become a strict root match
   {
     CHAR8 uuid_str[37];
     BOOLEAN got_uuid = boot_arg_get_uuid(boot_args, "boot-uuid", uuid_str) ||
@@ -1317,19 +1269,15 @@ EFI_STATUS dt_build(
       got_hfs_uuid = find_hfs_boot_uuid(ctx, uuid_str);
     }
 
-    /* No HFS volume found: try an ext4 root (Ext4FileSystemDriver publishes
-     * boot-uuid-media for it, mirroring AppleFileSystemDriver for HFS). */
-    /* No firmware disk (the Linux-image entry): ext4-uuid names the filesystem, and an
-     * MBR partition has no GPT UUID for a strict root match to find */
+    // no HFS volume: try ext4, whose driver publishes boot-uuid-media like AppleFileSystemDriver
+    // without a firmware disk (Linux-image entry) ext4-uuid names it, an MBR partition has no GPT UUID
     if (!got_uuid && !got_hfs_uuid) {
       got_ext4_uuid = boot_arg_get_uuid(boot_args, "ext4-uuid", uuid_str) ||
                       find_ext4_boot_uuid(ctx, uuid_str);
     }
 
-    /* Then an APFS container root (ApfsFileSystemDriver publishes
-     * boot-uuid-media for it, matching nx_uuid from block zero). */
-    /* No firmware disk (the Linux-image entry): the container UUID can come
-     * from the boot-args and is then treated as if read from block zero */
+    // then an APFS container, whose driver publishes boot-uuid-media matching nx_uuid from block zero
+    // no firmware disk (Linux-image entry): the container UUID may come from boot-args as if read from block zero
     if (!got_uuid && !got_hfs_uuid && !got_ext4_uuid) {
       got_apfs_uuid = boot_arg_get_uuid(boot_args, "apfs-container-uuid", uuid_str);
       // IOUUIDMatching compares exactly and APFS media publish their uuids in upper case
@@ -1351,16 +1299,13 @@ EFI_STATUS dt_build(
     for (UINTN _u = 0; _u < 37; _u++) boot_uuid_str[_u] = uuid_str[_u];
     dt_prop_str(ctx, chosen, "apfs-preboot-uuid", uuid_str);
 
-    /* root-matching: UUID-based only for an explicit root UUID.  For an HFS
-     * filesystem UUID discovered from disk, let IOKitBSDInit publish boot-uuid
-     * and let AppleFileSystemDriver publish boot-uuid-media after it verifies
-     * the filesystem UUID. IOMedia's UUID is the GPT partition UUID, not the
-     * HFS filesystem UUID. */
+    // strict UUID matching only for an explicit root UUID, IOMedia's UUID is the GPT partition's
+    // for a discovered HFS UUID, IOKitBSDInit and AppleFileSystemDriver publish boot-uuid(-media)
     if (got_uuid) {
       CHAR8 rm[256];
       CHAR8 *p = rm;
-      /* Build: <dict><key>IOProviderClass</key><string>IOMedia</string>
-                <key>IOPropertyMatch</key><dict><key>UUID</key><string>UUID</string></dict></dict> */
+      // <dict><key>IOProviderClass</key><string>IOMedia</string>
+      // <key>IOPropertyMatch</key><dict><key>UUID</key><string>UUID</string></dict></dict>
       static const CHAR8 rm_a[] = "<dict><key>IOProviderClass</key><string>IOMedia</string>"
                                    "<key>IOPropertyMatch</key><dict><key>UUID</key><string>";
       static const CHAR8 rm_b[] = "</string></dict></dict>";
@@ -1394,44 +1339,43 @@ EFI_STATUS dt_build(
     }
   }
 
-  /* boot-file: path to the kernel on the boot volume. */
+  // boot-file: path to the kernel on the boot volume
   dt_prop_str(ctx, chosen, "boot-file", "\\EFI\\BOOT\\kernel");
 
-  /* boot-device-path: full serialized EFI device path of the boot volume.
-   * boot-file-path:   same path + FilePath media node for the kernel file.
-   * Fall back to a 4-byte end-of-path node if the volume handle is absent. */
+  // boot-device-path is the boot volume's EFI device path, boot-file-path adds the kernel FilePath node
+  // falls back to a 4-byte end node without a volume handle
   {
     static const UINT8 devpath_end[4] = { 0x7F, 0xFF, 0x04, 0x00 };
     static EFI_GUID dp_guid = EFI_DEVICE_PATH_PROTOCOL_GUID;
 
     EFI_DEVICE_PATH *vol_dp = NULL;
-    UINT32 vol_dp_len = 0;   /* bytes up to and including end node */
+    UINT32 vol_dp_len = 0;   // bytes up to and including end node
 
     if (ctx->boot_volume &&
         !EFI_ERROR(uefi_call_wrapper(ctx->bs->HandleProtocol, 3,
                                      ctx->boot_volume, &dp_guid,
                                      (VOID **)&vol_dp)) && vol_dp) {
-      /* Measure length: walk nodes until end node, add 4 for the end node */
+      // measure length up to the end node, plus 4 for it
       EFI_DEVICE_PATH *n = vol_dp;
       while (!(n->Type == 0x7F && n->SubType == 0xFF)) {
         UINT32 nlen = (UINT32)(n->Length[0] | ((UINT32)n->Length[1] << 8));
         vol_dp_len += nlen;
         n = (EFI_DEVICE_PATH *)((UINT8 *)n + nlen);
       }
-      vol_dp_len += 4; /* include end node */
+      vol_dp_len += 4; // include end node
     }
 
-    /* boot-device-path */
+    // boot-device-path
     if (vol_dp_len >= 4) {
       dt_prop(ctx, chosen, "boot-device-path", (VOID *)vol_dp, vol_dp_len);
     } else {
       dt_prop(ctx, chosen, "boot-device-path", (VOID *)devpath_end, 4);
     }
 
-    /* boot-file-path: volume path (minus its end node) + FilePath node + end */
+    // boot-file-path: volume path (minus its end node) + FilePath node + end
     {
       static const CHAR16 kpath[] = L"\\EFI\\BOOT\\kernel";
-      /* kpath has 16 chars + null = 17 * 2 = 34 bytes; node = 4 + 34 = 38 */
+      // kpath is 16 chars + null = 34 bytes, node = 4 + 34 = 38
       UINT32 fp_node_len = (UINT32)(4 + (16 + 1) * 2);
       UINT32 vol_prefix  = (vol_dp_len >= 4) ? (vol_dp_len - 4) : 0;
       UINT32 file_dp_len = vol_prefix + fp_node_len + 4;
@@ -1440,19 +1384,18 @@ EFI_STATUS dt_build(
       if (!EFI_ERROR(uefi_call_wrapper(ctx->bs->AllocatePool, 3,
                                        EfiBootServicesData, file_dp_len,
                                        (VOID **)&file_dp_buf))) {
-        /* Copy volume path (without its end node) */
         if (vol_prefix)
           CopyMem(file_dp_buf, vol_dp, vol_prefix);
 
-        /* Build FilePath node at offset vol_prefix */
+        // FilePath node at offset vol_prefix
         UINT8 *fp = file_dp_buf + vol_prefix;
-        fp[0] = 4;   /* Type: Media */
-        fp[1] = 4;   /* SubType: File Path */
+        fp[0] = 4;   // type: Media
+        fp[1] = 4;   // subtype: File Path
         fp[2] = (UINT8)(fp_node_len & 0xFF);
         fp[3] = (UINT8)(fp_node_len >> 8);
         CopyMem(fp + 4, kpath, (16 + 1) * 2);
 
-        /* End node */
+        // end node
         UINT8 *ep = fp + fp_node_len;
         ep[0] = 0x7F; ep[1] = 0xFF; ep[2] = 0x04; ep[3] = 0x00;
 
@@ -1464,18 +1407,16 @@ EFI_STATUS dt_build(
     }
   }
 
-  /* boot-kernelcache-adler32: Adler-32 of the prelinked kernel.
-   * Zero when booting without a prelinked kernel cache. */
+  // boot-kernelcache-adler32 is zero without a prelinked kernel cache
   {
     UINT32 adler = 0;
     dt_prop(ctx, chosen, "boot-kernelcache-adler32", &adler, 4);
   }
 
-  /* Entropy bytes for PE_get_random_seed().
-   * Use EFI_RNG_PROTOCOL if present, else mix TSC with a simple xorshift. */
+  // entropy for PE_get_random_seed(): EFI_RNG_PROTOCOL if present, else counter + xorshift
   {
-    /* 256 bytes: arm64 xnu asks for 4*SHA512_DIGEST_LENGTH and panics in
-     * bootseed_init_bootloader if it gets less. x86_64 only reads 64. */
+    // 256 bytes: arm64 xnu asks for 4*SHA512_DIGEST_LENGTH and panics in bootseed_init_bootloader on less
+    // x86_64 only reads 64
     UINT8 seed[256];
     static EFI_GUID rng_guid = EFI_RNG_PROTOCOL_GUID;
     EFI_RNG_PROTOCOL *rng = NULL;
@@ -1483,18 +1424,14 @@ EFI_STATUS dt_build(
 
     if (!EFI_ERROR(uefi_call_wrapper(ctx->bs->LocateProtocol, 3,
                                      &rng_guid, NULL, (VOID **)&rng)) && rng) {
-      /* MUST go through uefi_call_wrapper: firmware protocol methods use the
-       * MS x64 ABI, our code is SysV. A direct rng->GetRNG(...) call passes
-       * args in the wrong registers -> firmware faults. QEMU/OVMF has no RNG
-       * protocol so this path only ever ran on real hardware (where it crashed
-       * right after "found HFS boot UUID"). */
+      // must use uefi_call_wrapper, firmware methods are MS x64 ABI and a direct call faults
+      // OVMF has no RNG protocol, so this only crashed on real hardware after "found HFS boot UUID"
       if (!EFI_ERROR(uefi_call_wrapper(rng->GetRNG, 4, rng, NULL, sizeof(seed), seed)))
         got_rng = TRUE;
     }
 
     if (!got_rng) {
-      /* Fallback: xorshift64 seeded from the free-running counter
-       * (TSC on x86_64, CNTVCT_EL0 on arm64 - see rdtsc64_raw() above). */
+      // fallback: xorshift64 seeded from TSC on x86_64, CNTVCT_EL0 on arm64
       UINT64 state = rdtsc64_raw();
       if (!state)
         state = 0xDEADBEEFCAFEBABEULL;
@@ -1509,27 +1446,22 @@ EFI_STATUS dt_build(
     dt_prop(ctx, chosen, "random-seed", seed, sizeof(seed));
   }
 
-  /* booter-name: boot.efi writes "boot.efi" (9 bytes incl null) */
+  // booter-name: boot.efi writes "boot.efi" (9 bytes incl null)
   dt_prop_str(ctx, chosen, "booter-name", "boot.efi");
 
   static const CHAR8 binfo[] = "boot.efi";
   dt_prop_str(ctx, chosen, "booter-build-info", binfo);
 
-  /* machine-signature: 4 bytes from FACS.HardwareSignature.
-   * boot.efi reads this from the FACP ACPI table's FACS pointer.
-   * OVMF's FACS hardware signature is 0. */
+  // machine-signature: FACS.HardwareSignature as boot.efi reads it via FACP, 0 on OVMF
   {
     UINT32 sig = 0;
     dt_prop_u32(ctx, chosen, "machine-signature", sig);
   }
 
-  /* IOScreenLockState / IOFDEUserMatched: boot.efi sets these on /chosen in
-   * its handoff path from the CoreStorage/FileVault (FDE) unlock state.
-   * IOKit (IOHibernateSystemPostWake / login window) reads them.  For a plain
-   * un-encrypted boot with no FileVault the faithful values are
-   * kIOScreenLockNoLock (1) and "no user matched" (0). */
+  // boot.efi sets these from the FileVault unlock state, read by IOHibernate and loginwindow
+  // unencrypted boot: kIOScreenLockNoLock (1) and no user matched (0)
   {
-    UINT32 io_screen_lock_state = 1; /* kIOScreenLockNoLock */
+    UINT32 io_screen_lock_state = 1; // kIOScreenLockNoLock
     UINT32 io_fde_user_matched  = 0;
     dt_prop_u32(ctx, chosen, "IOScreenLockState", io_screen_lock_state);
     dt_prop_u32(ctx, chosen, "IOFDEUserMatched", io_fde_user_matched);
@@ -1543,17 +1475,11 @@ EFI_STATUS dt_build(
   DeviceTreeNode *memory_map = NULL;
 
 #if defined(__aarch64__)
-  /*
-   * dram-base / dram-size: the *actual* physical RAM base/size as iBoot
-   * would report it - distinct from boot_args physBase/memSize, which only
-   * cover kernel-managed memory. arm_init() (osfmk/arm/arm_init.c) reads
-   * these unconditionally and panics if either is missing; gDramBase/
-   * gDramSize feed real_avail_end/pmap accounting downstream.
-   */
+  // dram-base / dram-size: the real RAM extent as iBoot reports it, beyond physBase/memSize
+  // arm_init() panics if either is missing, gDramBase/gDramSize feed pmap accounting
   {
     UINT64 dram_base = XNU_LOADER_RAM_BASE;
-    /* The DRAM address extent includes reserved gaps; a sum of usable
-     * bytes misclassifies upper RAM pages as device memory in XNU. */
+    // the DRAM extent includes reserved gaps, a sum of usable bytes makes XNU treat upper RAM as device memory
     UINT64 dram_size = app_detect_physical_memory_extent(ctx, dram_base);
     log_info(L"DT: DRAM extent base=0x%lx size=0x%lx\r\n", dram_base, dram_size);
     dt_prop(ctx, chosen, "dram-base", &dram_base, sizeof(dram_base));
@@ -1655,28 +1581,18 @@ EFI_STATUS dt_build(
   if (tsc_frequency == 0)
     tsc_frequency = 1500000000ULL;
 
-  /*
-   * FSBFrequency: Ivy Bridge-E (Xeon E5 v2, Mac Pro 6,1) uses a 100 MHz BCLK.
-   * XNU's tsc_init reads this and uses it with MSR_IA32_PERF_STATUS to compute
-   * the TSC frequency.
-   */
+  // FSBFrequency: Ivy Bridge-E (Mac Pro 6,1) has a 100 MHz BCLK
+  // tsc_init combines it with MSR_IA32_PERF_STATUS for the TSC frequency
   dt_prop_u64(ctx, platform, "FSBFrequency", 100000000ULL);
 
-  /*
-   * TSCFrequency/InitialTSC: used by PureDarwin's tsc_init on CPUs or
-   * virtualized firmware paths where the legacy ratio MSRs are missing or
-   * unsafe to touch.
-   */
+  // TSCFrequency/InitialTSC: for PureDarwin's tsc_init where the ratio MSRs are missing or unsafe
   dt_prop_u64(ctx, platform, "TSCFrequency", tsc_frequency);
   dt_prop_u64(ctx, platform, "InitialTSC", initial_tsc);
   log_info(L"TSC: initial=0x%lx estimated frequency=%lu Hz\r\n",
            initial_tsc, tsc_frequency);
 
-  /*
-   * system-id: 16-byte hardware UUID. Boot.efi reads this from the DT
-   * (Apple firmware pre-populates it) or from EFI variable "p".
-   * Use a plausible fixed UUID for QEMU (Mac Pro 6,1 style).
-   */
+  // system-id: 16-byte hardware UUID, boot.efi takes it from the DT or EFI variable "p"
+  // a fixed Mac Pro 6,1 style UUID for QEMU
   {
     UINT8 uuid[16] = {
       0xDE, 0xAD, 0xBE, 0xEF, 0xCA, 0xFE, 0x00, 0x01,
@@ -1685,12 +1601,8 @@ EFI_STATUS dt_build(
     dt_prop(ctx, platform, "system-id", uuid, 16);
   }
 
-  /*
-   * boot.efi iterates EFI_SYSTEM_TABLE.ConfigurationTable and creates one
-   * child node per entry with "guid" (16 bytes) and "table" (8 bytes).
-   * ACPI_20 and ACPI 1.0 entries also get an "alias" property.
-   * XNU uses this to locate ACPI without scanning memory.
-   */
+  // one child per ConfigurationTable entry with "guid" and "table", ACPI entries also get "alias"
+  // XNU finds ACPI through these without scanning memory
   log_info(L"DT: config-table loop (%lu entries)\r\n",
            (UINT64)ctx->st->NumberOfTableEntries);
   DeviceTreeNode *cfg_tbl = dt_create_node(ctx);
@@ -1708,9 +1620,9 @@ EFI_STATUS dt_build(
       CHAR8 gname[37];
       EFI_GUID *g = &entry->VendorGuid;
       UINT8 *b = (UINT8 *)g;
-      /* Format as xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx */
+      // format as xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx
       UINTN gi = 0;
-      /* Data1 (4 bytes, big-endian display) */
+      // Data1 (4 bytes, big-endian display)
       for (int j = 3; j >= 0; j--) { gname[gi++] = "0123456789abcdef"[b[j]>>4]; gname[gi++] = "0123456789abcdef"[b[j]&0xf]; }
       gname[gi++] = '-';
       for (int j = 5; j >= 4; j--) { gname[gi++] = "0123456789abcdef"[b[j]>>4]; gname[gi++] = "0123456789abcdef"[b[j]&0xf]; }
@@ -1740,13 +1652,8 @@ EFI_STATUS dt_build(
   DeviceTreeNode *rt_svcs = dt_create_node(ctx);
   dt_prop_str(ctx, rt_svcs, "name", "runtime-services");
 
-  /*
-   * table: physical address of the EFI runtime services table copy in
-   * conventional memory (boot.c copies RT to tbl_phys+0x200 before EBS).
-   * We don't know tbl_phys here, so store the original RT physical address,
-   * XNU reads this to set up runtime calls and will use the SVAM-adjusted VA.
-   * After SVAM: virtual = phys & 0x3FFFFFFF for runtime-flagged pages.
-   */
+  // table: the original RT physical address, boot.c's copy at tbl_phys+0x200 is unknown here
+  // XNU sets up runtime calls from it using the SVAM-adjusted VA
   {
     UINT64 rt_phys = rt_table_phys
         ? rt_table_phys
@@ -1756,13 +1663,12 @@ EFI_STATUS dt_build(
 
   DeviceTreeNode *kcompat = dt_create_node(ctx);
   dt_prop_str(ctx, kcompat, "name", "kernel-compatibility");
-/* Describes the kernel, not the loader: an ia32 loader still boots x86_64. */
+// describes the kernel: an ia32 loader still boots x86_64
 #if defined(CONFIG_x86_64)
   dt_prop_u32(ctx, kcompat, "x86_64", 1);
 #elif defined(__aarch64__)
-  /* a real arm64/BCM2837 boot needs its own tree (FDT-derived board info,
-   * mailbox-queried memory layout, no ACPI at all). This just lets the
-   * kcompat marker match the arch actually compiling. */
+  // a real arm64/BCM2837 boot needs its own tree (FDT board info, mailbox memory layout, no ACPI)
+  // this only lets the kcompat marker match the compiling arch
   dt_prop_u32(ctx, kcompat, "arm64", 1);
 #elif defined(__riscv)
   dt_prop_u32(ctx, kcompat, "riscv64", 1);
@@ -1773,10 +1679,7 @@ EFI_STATUS dt_build(
   DeviceTreeNode *efi = dt_create_node(ctx);
   dt_prop_str(ctx, efi, "name", "efi");
 
-  /*
-   * firmware-vendor: UTF-16 string from EFI System Table.
-   * Length = (wcslen + 1) * 2 bytes (includes null terminator).
-   */
+  // firmware-vendor: UTF-16 from the system table, (wcslen + 1) * 2 bytes with the null
   {
     CHAR16 *vendor = ctx->st->FirmwareVendor;
     UINTN wlen = dt_wcs_len(vendor);
@@ -1784,10 +1687,10 @@ EFI_STATUS dt_build(
     dt_prop(ctx, efi, "firmware-vendor", vendor, blen);
   }
 
-  /* firmware-revision: 4-byte UINT32 from EFI System Table */
+  // firmware-revision: 4-byte UINT32 from EFI System Table
   dt_prop_u32(ctx, efi, "firmware-revision", ctx->st->FirmwareRevision);
 
-  /* firmware-abi: "EFI64" for 64-bit mode (efiMode=64 in boot_args) */
+  // firmware-abi: "EFI64" for 64-bit mode (efiMode=64 in boot_args)
   dt_prop_str(ctx, efi, "firmware-abi", "EFI64");
 
   dt_add_child(ctx, efi, platform);
@@ -1799,16 +1702,13 @@ EFI_STATUS dt_build(
   DeviceTreeNode *cpus = dt_create_node(ctx);
   dt_prop_str(ctx, cpus, "name", "cpus");
 
-  /*
-   * Keep this node compatible with the ARM device-tree binding.  XNU's
-   * topology parser currently accepts a 32-bit reg, but other consumers use
-   * the parent cell sizes when decoding CPU IDs.
-   */
+  // keep this node to the ARM device-tree binding, XNU accepts a 32-bit reg
+  // but other consumers decode CPU IDs with the parent cell sizes
   dt_prop_u32(ctx, cpus, "#address-cells", 2);
   dt_prop_u32(ctx, cpus, "#size-cells", 0);
 
-  /* One node per enabled processor; xnu's virt board config caps MAX_CPUS at 8.
-   * Only the boot CPU carries state "running" - that is how xnu picks it out. */
+  // one node per enabled processor, xnu's virt config caps MAX_CPUS at 8
+  // only the boot CPU has state "running", which is how xnu picks it out
   {
     UINT64 mpidr[32];
     UINT32 cap[32] = { 0 }, cap_min = 0, cap_max = 0;
@@ -1855,8 +1755,8 @@ EFI_STATUS dt_build(
   DeviceTreeNode *armio = dt_create_node(ctx);
   dt_prop_str(ctx, armio, "name", "arm-io");
 #if defined(XNU_LOADER_PLATFORM_GENERIC)
-  /* Board drivers in the platform expert still key on this tag, so the boards they
-   * know keep theirs; anything else read from its device tree is "fdt-io". */
+  // platform expert board drivers still key on this tag, so known boards keep theirs
+  // anything else read from its device tree is "fdt-io"
   {
     CONST CHAR8 *io_type = "fdt-io";
     if (g_board.is_qemu_virt)
@@ -1869,22 +1769,19 @@ EFI_STATUS dt_build(
     dt_prop_str(ctx, armio, "device_type", io_type);
   }
   {
-    /* Peripheral window. XNU's pe_arm_get_soc_base_phys() returns the second
-     * cell, and the reg offsets below are relative to it. */
+    // peripheral window: pe_arm_get_soc_base_phys() returns the second cell, reg offsets below are relative to it
     UINT64 ranges[3] = { 0, g_board.soc_base, g_board.soc_size };
     dt_prop(ctx, armio, "ranges", ranges, sizeof(ranges));
   }
 #if defined(XNU_LOADER_RAMLOG)
-  /* a board built with a ram log has no uart anyone can reach: the log is XNU's console */
+  // a board built with a ram log has no reachable uart, the log is XNU's console
   BOOLEAN xnu_console = TRUE;
 #else
   BOOLEAN xnu_console = g_board.uart_kind != FDT_UART_NONE;
 #endif
   if (xnu_console) {
-    /* xnu 12377's serial_init picks a driver by matching "compatible" on the
-     * node named by /defaults serial-device, so the node needs both that
-     * string and a phandle to be reachable at all. Every 16550 goes to
-     * pe_serial.c's DesignWare driver, with its layout and clock spelled out. */
+    // xnu 12377's serial_init matches "compatible" on the node /defaults serial-device names, so the
+    // node needs both, every 16550 goes to pe_serial.c's DesignWare driver with layout and clock spelled out
     DeviceTreeNode *uart0 = dt_create_node(ctx);
     UINT64 uart_reg[2] = { g_board.uart_base - g_board.soc_base, g_board.uart_size };
 #if defined(XNU_LOADER_RAMLOG)
@@ -1912,19 +1809,19 @@ EFI_STATUS dt_build(
     dt_add_child(ctx, armio, uart0);
   }
   if (g_board.gic_version) {
-    /* gic-400: distributor then cpu interface. gic-v3: distributor then the
-     * redistributor region, walked per cpu by GICR_TYPER. */
+    // gic-400: distributor then cpu interface. gic-v3: distributor then the
+    // redistributor region, walked per cpu by GICR_TYPER.
     DeviceTreeNode *gic = dt_create_node(ctx);
     UINT64 gic_reg[4] = { g_board.gicd_base - g_board.soc_base, g_board.gicd_size,
                           g_board.gic2_base - g_board.soc_base, g_board.gic2_size };
     dt_prop_str(ctx, gic, "name", "gic");
     dt_prop_str(ctx, gic, "compatible", g_board.gic_version == 3 ? "arm,gic-v3" : "arm,gic-400");
     dt_prop(ctx, gic, "reg", gic_reg, sizeof(gic_reg));
-    /* the virtual timer's INTID when the board's /timer gives one (27 is xnu's default) */
+    // the virtual timer's INTID when the board's /timer gives one, 27 is xnu's default
     if (g_board.timer_virt_intid)
       dt_prop_u32(ctx, gic, "timer-ppi", g_board.timer_virt_intid);
 #if defined(XNU_LOADER_PLATFORM_SC8280XP)
-    /* the controller for device interrupts (PDArmGICSPI) */
+    // the controller for device interrupts (PDArmGICSPI)
     dt_prop(ctx, gic, "interrupt-controller", NULL, 0);
     dt_prop_u32(ctx, gic, "#interrupt-cells", 1);
     dt_prop_u32(ctx, gic, "AAPL,phandle", SC8280XP_GIC_PHANDLE);
@@ -1933,10 +1830,9 @@ EFI_STATUS dt_build(
   }
 #if defined(XNU_LOADER_HANG_WDT) && !defined(XNU_LOADER_HANG_WDT_TEGRA)
   {
-    /* the qualcomm apss watchdog the entry stub armed, for xnu to pet (osfmk/arm64/sleh.c):
-     * reg in the arm-io window, "pd,bark-intid" the bark's GIC INTID. Not "interrupts": IOKit
-     * would map that through the tree, and with no interrupt controller above (arm-io has no
-     * #interrupt-cells) IODTMapInterrupts steps by zero cells and never returns */
+    // the qualcomm apss watchdog the entry stub armed, for xnu to pet (osfmk/arm64/sleh.c), reg in the
+    // arm-io window and "pd,bark-intid" the bark's GIC INTID, not "interrupts": arm-io has no
+    // #interrupt-cells, so IODTMapInterrupts would step by zero cells and never return
     DeviceTreeNode *wdt = dt_create_node(ctx);
     UINT64 wdt_reg[2] = { XNU_LOADER_HANG_WDT - g_board.soc_base, 0x1000 };
     dt_prop_str(ctx, wdt, "name", "wdt");
@@ -1985,14 +1881,13 @@ EFI_STATUS dt_build(
     return status;
   }
 #else
-  /* IOKit matches the platform driver (AppleI386GenericPlatform) on these two
-   * properties being present on the root node. Without them the entire IOKit
-   * driver cascade fails to start and XNU hangs waiting for the root device. */
+  // AppleI386GenericPlatform matches on these two root properties
+  // without them no IOKit driver starts and XNU hangs waiting for root
   dt_prop_str(ctx, root, "compatible", "ACPI");
   dt_prop_str(ctx, root, "model", "ACPI");
 #if defined(__aarch64__) && defined(XNU_LOADER_PLATFORM_GENERIC)
-  /* A real board's enabled devices come over from its tree, so the platform
-   * expert can publish nubs for them. QEMU virt keeps the tree it always had. */
+  // a real board's enabled devices come over from its tree so the platform expert publishes nubs
+  // for them, QEMU virt keeps the tree it always had
 #if !defined(XNU_LOADER_NO_FDT_IMPORT)
   if (g_board.from_fdt && !g_board.is_qemu_virt)
     dt_import_fdt(ctx, root, chosen);
@@ -2001,7 +1896,7 @@ EFI_STATUS dt_build(
 #endif
   dt_add_child(ctx, root, chosen);
 
-  /* XNU's IODTPlatformExpert requires the standard NVRAM options node. */
+  // XNU's IODTPlatformExpert requires the standard NVRAM options node
   {
     DeviceTreeNode *options = dt_create_node(ctx);
     dt_prop_str(ctx, options, "name", "options");
@@ -2016,7 +1911,7 @@ EFI_STATUS dt_build(
     dt_add_child(ctx, root, options);
   }
 
-  /* macOS userland (kmutil) panics with "failed to get product node" without /product. */
+  // macOS userland (kmutil) panics with "failed to get product node" without /product
   {
     DeviceTreeNode *product = dt_create_node(ctx);
     dt_prop_str(ctx, product, "name", "product");
@@ -2033,7 +1928,7 @@ EFI_STATUS dt_build(
   dt_add_child(ctx, root, sc8280xp_soc(ctx));
 #endif
   if (g_board.psci_method) {
-    // how to reach psci firmware; an hvc with no el2 underneath is an undefined instruction
+    // how to reach psci firmware, an hvc with no el2 underneath is an undefined instruction
     DeviceTreeNode *psci = dt_create_node(ctx);
     dt_prop_str(ctx, psci, "name", "psci");
     dt_prop_str(ctx, psci, "compatible", "arm,psci-1.0");
@@ -2042,25 +1937,17 @@ EFI_STATUS dt_build(
   }
 #endif
 
-  /*
-   * /defaults: real iBoot always provides this node (even when empty).
-   * pmap_bootstrap() -> pmap_compute_io_rgns() (osfmk/arm/pmap.c) does
-   * SecureDTLookupEntry(NULL, "/defaults", &entry) unconditionally, guarded
-   * only by assert() (compiled out in RELEASE, live in DEBUG/DEVELOPMENT).
-   * The "pmap-io-ranges" property lookup under it is already handled
-   * gracefully (falls back to "no I/O regions" if missing) - it's just the
-   * node's *existence* that's required.
-   */
+  // /defaults must exist, as iBoot always provides it: pmap_compute_io_rgns() looks it up unconditionally
+  // only an assert guards that, and a missing pmap-io-ranges inside is handled
   {
     DeviceTreeNode *defaults = dt_create_node(ctx);
     dt_prop_str(ctx, defaults, "name", "defaults");
 #if defined(XNU_LOADER_PLATFORM_GENERIC)
-    /* kern.hv_vmm_present reads this; without it userland believes it is on
-     * bare metal and never takes its paravirtualised paths. A real board
-     * described by its own tree is bare metal. */
+    // kern.hv_vmm_present reads this, userland only takes its paravirtualised paths with it
+    // a real board described by its own tree is bare metal
     if (g_board.is_qemu_virt || !g_board.from_fdt)
       dt_prop_u32(ctx, defaults, "vmm-present", 1);
-    /* Without this serial_init() returns early and the kernel is silent. */
+    // without it serial_init() returns early and the kernel is silent
 #if defined(XNU_LOADER_RAMLOG)
     dt_prop_u32(ctx, defaults, "serial-device", XNU_LOADER_UART0_PHANDLE);
 #else
@@ -2075,7 +1962,7 @@ EFI_STATUS dt_build(
 #endif
 #if defined(__riscv)
   {
-    // pmap and the platform expert look /defaults up whether or not it has anything
+    // pmap and the platform expert look /defaults up even when it is empty
     DeviceTreeNode *defaults = dt_create_node(ctx);
     dt_prop_str(ctx, defaults, "name", "defaults");
     if (dt_riscv_fdt_is_qemu(ctx))
