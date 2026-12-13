@@ -1762,6 +1762,8 @@ EFI_STATUS dt_build(
     dt_prop_str(ctx, gic, "name", "gic");
     dt_prop_str(ctx, gic, "compatible", g_board.gic_version == 3 ? "arm,gic-v3" : "arm,gic-400");
     dt_prop(ctx, gic, "reg", gic_reg, sizeof(gic_reg));
+    if (g_board.gic_version == 3 && g_board.gicr_stride)
+      dt_prop_u64(ctx, gic, "redistributor-stride", g_board.gicr_stride);
     // the virtual timer's INTID when the board's /timer gives one, 27 is xnu's default
     if (g_board.timer_virt_intid)
       dt_prop_u32(ctx, gic, "timer-ppi", g_board.timer_virt_intid);

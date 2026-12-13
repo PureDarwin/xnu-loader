@@ -31,6 +31,7 @@ typedef struct {
 
   UINT32 timer_virt_intid;        // the virtual timer's INTID from /timer, 0 when the tree has none
 
+  UINT64 gicr_stride;
   UINT32 gic_version;             // 2 or 3, 0 when there is none
   UINT64 gicd_base, gicd_size;
   UINT64 gic2_base, gic2_size;    // gicv2 cpu interface, or the gicv3 redistributor region
