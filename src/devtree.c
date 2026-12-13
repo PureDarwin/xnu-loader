@@ -1751,9 +1751,18 @@ EFI_STATUS dt_build(
     UINT64 cntfrq;
 
     __asm__ volatile ("mrs %0, cntfrq_el0" : "=r"(cntfrq));
-    if (ncpu == 0) {
-      mpidr[0] = 0;
-      ncpu = 1;
+    UINT64 boot_affinity;
+    __asm__ volatile ("mrs %0, mpidr_el1" : "=r"(boot_affinity));
+    boot_affinity &= 0xff00ffffffULL;
+    UINTN boot_index = 0;
+    while (boot_index < ncpu && (mpidr[boot_index] & 0xff00ffffffULL) != boot_affinity)
+      ++boot_index;
+    if (boot_index == ncpu) {
+      // the cpu running this is kept even when the firmware leaves it out of the list
+      if (ncpu == 32) --boot_index;
+      else ++ncpu;
+      mpidr[boot_index] = boot_affinity;
+      cap[boot_index] = 0;
     }
     for (UINTN ci = 0; ci < ncpu; ci++) {
       CHAR8 name[8] = { 'c', 'p', 'u', '@', 0, 0, 0, 0 };
@@ -1767,7 +1776,7 @@ EFI_STATUS dt_build(
       }
       dt_prop_str(ctx, cpu, "name", name);
       dt_prop_str(ctx, cpu, "device_type", "cpu");
-      dt_prop_str(ctx, cpu, "state", ci == 0 ? "running" : "waiting");
+      dt_prop_str(ctx, cpu, "state", ci == boot_index ? "running" : "waiting");
       dt_prop_u64(ctx, cpu, "reg", mpidr[ci]);
       dt_prop_u32(ctx, cpu, "timebase-frequency", (UINT32)cntfrq);
       // mixed core types (capacity-dmips-mhz differs): "P" for the fastest, "E" for the rest, as Apple's
