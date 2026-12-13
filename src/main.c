@@ -455,13 +455,22 @@ static VOID ReleaseBootInfoGuard(AppContext *ctx,
 // of RAM without firmware holes, like sunxi's /memreserve/ secure monitor
 static UINT64 g_xnu_window_lo, g_xnu_window_hi;
 
-// the types app_detect_physical_memory_size counts as RAM
-static BOOLEAN is_ram_type(UINT32 type) {
+// after ExitBootServices XNU manages every page of the span it is given
+static BOOLEAN is_window_memory(const EFI_MEMORY_DESCRIPTOR *desc) {
+  UINT32 type = desc->Type;
+#if defined(XNU_LOADER_PLATFORM_YOGA_SLIM7X)
+  if ((desc->Attribute & EFI_MEMORY_RUNTIME) || !desc->NumberOfPages)
+    return FALSE;
+  return type == EfiLoaderCode || type == EfiLoaderData ||
+         type == EfiBootServicesCode || type == EfiBootServicesData ||
+         type == EfiConventionalMemory;
+#else
   return type == EfiLoaderCode || type == EfiLoaderData ||
          type == EfiBootServicesCode || type == EfiBootServicesData ||
          type == EfiRuntimeServicesCode || type == EfiRuntimeServicesData ||
          type == EfiConventionalMemory || type == EfiACPIReclaimMemory ||
          type == EfiACPIMemoryNVS || type == EfiPalCode;
+#endif
 }
 
 static VOID FindXnuWindow(AppContext *ctx) {
@@ -487,7 +496,7 @@ static VOID FindXnuWindow(AppContext *ctx) {
     UINT64 lo = d->PhysicalStart, hi = lo + (d->NumberOfPages << EFI_PAGE_SHIFT);
     BOOLEAN grew = TRUE;
 
-    if (!is_ram_type(d->Type))
+    if (!is_window_memory(d))
       continue;
 
     // the map need not be sorted, keep appending whichever RAM range starts at hi
@@ -495,7 +504,7 @@ static VOID FindXnuWindow(AppContext *ctx) {
       grew = FALSE;
       for (UINTN j = 0; j < n; j++) {
         EFI_MEMORY_DESCRIPTOR *e = (EFI_MEMORY_DESCRIPTOR *)((UINT8 *)mm + j * desc_size);
-        if (is_ram_type(e->Type) && e->PhysicalStart == hi) {
+        if (is_window_memory(e) && e->PhysicalStart == hi) {
           hi += e->NumberOfPages << EFI_PAGE_SHIFT;
           grew = TRUE;
         }
@@ -523,6 +532,10 @@ EFI_STATUS AllocKernelMemRegion(AppContext *ctx, UINT64 span_bytes, UINT64 virt_
   UINT64 first = XNU_LOADER_RAM_BASE + XNU_L2_BLOCK_SIZE + required_rem;
 
   FindXnuWindow(ctx);
+#if defined(XNU_LOADER_PLATFORM_YOGA_SLIM7X)
+  if (g_xnu_window_hi <= g_xnu_window_lo)
+    return EFI_NOT_FOUND;
+#endif
 
   // start inside the window, leaving room below for the trust caches
   UINT64 tc_slack = ctx->trustcache_slack ? ctx->trustcache_slack : XNU_BOOTINFO_ALIGN;
@@ -542,6 +555,11 @@ EFI_STATUS AllocKernelMemRegion(AppContext *ctx, UINT64 span_bytes, UINT64 virt_
     // the trust cache pages below the image are part of this allocation,
     // grabbing them separately afterwards fails whenever UEFI already owns them
     base = try - tc_slack;
+#if defined(XNU_LOADER_PLATFORM_YOGA_SLIM7X)
+    if (base < g_xnu_window_lo || base >= g_xnu_window_hi ||
+        total_pages > ((g_xnu_window_hi - base) >> EFI_PAGE_SHIFT))
+      break;
+#endif
     status = uefi_call_wrapper(ctx->bs->AllocatePages, 4,
       AllocateAddress, EfiLoaderData, total_pages, &base);
     if (!EFI_ERROR(status)) {
