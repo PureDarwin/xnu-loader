@@ -1194,9 +1194,9 @@ static BOOLEAN dp_get_partition_uuid(AppContext *ctx, CHAR8 uuid_str[37]) {
   return FALSE;
 }
 
-#if defined(XNU_LOADER_PLATFORM_SC8280XP)
+#if defined(XNU_LOADER_PLATFORM_SC8280XP) || defined(XNU_LOADER_PLATFORM_YOGA_SLIM7X)
 // /arm-io/gic, the interrupt-parent board.dtb's fixups name: one cell, the INTID
-#define SC8280XP_GIC_PHANDLE    0x7ff00002
+#define PD_GIC_PHANDLE    0x7ff00002
 #endif
 
 EFI_STATUS dt_build(
@@ -1856,11 +1856,11 @@ EFI_STATUS dt_build(
     // the virtual timer's INTID when the board's /timer gives one, 27 is xnu's default
     if (g_board.timer_virt_intid)
       dt_prop_u32(ctx, gic, "timer-ppi", g_board.timer_virt_intid);
-#if defined(XNU_LOADER_PLATFORM_SC8280XP)
+#if defined(XNU_LOADER_PLATFORM_SC8280XP) || defined(XNU_LOADER_PLATFORM_YOGA_SLIM7X)
     // the controller for device interrupts (PDArmGICSPI)
     dt_prop(ctx, gic, "interrupt-controller", NULL, 0);
     dt_prop_u32(ctx, gic, "#interrupt-cells", 1);
-    dt_prop_u32(ctx, gic, "AAPL,phandle", SC8280XP_GIC_PHANDLE);
+    dt_prop_u32(ctx, gic, "AAPL,phandle", PD_GIC_PHANDLE);
 #endif
     dt_add_child(ctx, armio, gic);
   }
