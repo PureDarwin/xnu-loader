@@ -174,6 +174,7 @@ typedef struct {
   UINTN path_len;
   CONST UINT8 *reg;
   UINT32 reg_len;
+  UINT64 gicr_stride;
   CONST CHAR8 *compat;
   UINT32 compat_len;
   BOOLEAN disabled;
@@ -431,6 +432,7 @@ static VOID node_done(Level *lv, UINT32 depth, CONST CHAR8 *path, CONST CHAR8 *c
     if (version && node_reg(lv, depth, 0, &g_board.gicd_base, &g_board.gicd_size) &&
         node_reg(lv, depth, 1, &g_board.gic2_base, &g_board.gic2_size)) {
       g_board.gic_version = version;
+      g_board.gicr_stride = version == 3 ? node->gicr_stride : 0;
       *have_gic = TRUE;
     }
   }
@@ -531,6 +533,8 @@ BOOLEAN fdt_board_parse(CONST VOID *blob) {
         l->has_ranges = TRUE;
         l->ranges = v;
         l->ranges_len = len;
+      } else if (str_eq(pname, "redistributor-stride") && len == 8) {
+        l->gicr_stride = cells(v, 2);
       } else if (str_eq(pname, "reg")) {
         l->reg = v;
         l->reg_len = len;
