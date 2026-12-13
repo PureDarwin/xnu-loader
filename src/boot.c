@@ -535,6 +535,8 @@ EFI_STATUS boot_build_args(
   // XNU's tsc_init reads this from boot_args if the DT is unavailable
   args->FSBFrequency = 100000000ULL;
 
+  // the yoga takes the arm64 Boot_Video handoff below
+#if !defined(XNU_LOADER_PLATFORM_YOGA_SLIM7X)
   // pciConfigSpaceBaseAddress / StartBus / EndBus from ACPI MCFG, as boot.efi reads MCFG[0] at +44
   {
     UINT64 mcfg = acpi_find_table(ctx, "MCFG");
@@ -560,6 +562,7 @@ EFI_STATUS boot_build_args(
   }
   // the logo goes up as soon as the mode is known, the loader keeps working behind it
   boot_draw_logo(args);
+#endif
 
   state->args = args;
   state->args_buf = args_buf;
@@ -612,6 +615,9 @@ static EFI_STATUS boot_probe_video(
          curfmt == PixelBlueGreenRedReserved8BitPerColor);
 
     if (!cur_linear) {
+#if defined(XNU_LOADER_PLATFORM_YOGA_SLIM7X)
+      return EFI_SUCCESS;  // the panel keeps the mode the firmware chose
+#else
       UINT32 best_mode = gop->Mode->MaxMode; // sentinel = none found
       UINT64 best_px   = 0;
       for (UINT32 m = 0; m < gop->Mode->MaxMode; m++) {
@@ -641,6 +647,7 @@ static EFI_STATUS boot_probe_video(
                  best_mode, status);
         return EFI_SUCCESS;
       }
+#endif
     }
   }
 
@@ -724,7 +731,16 @@ EFI_STATUS arm64_boot_fill_video(
   if (EFI_ERROR(status) || !vi.found)
     return status;
 
+#if defined(XNU_LOADER_PLATFORM_YOGA_SLIM7X)
+  EFI_GRAPHICS_OUTPUT_PROTOCOL *active = NULL;
+  if (EFI_ERROR(uefi_call_wrapper(ctx->bs->LocateProtocol, 3, &gEfiGraphicsOutputProtocolGuid, NULL, (VOID **)&active)) ||
+      !active || !active->Mode || (UINT64)vi.height * vi.row_bytes > active->Mode->FrameBufferSize ||
+      !vi.base_addr || !vi.width || !vi.height || (UINT64)vi.width * 4 > vi.row_bytes)
+    return EFI_SUCCESS;
+  args->Video.v_baseAddr = vi.base_addr | 1ULL;  // Boot_Video physical-address flag
+#else
   args->Video.v_baseAddr = vi.base_addr;
+#endif
   // ARM's PE_create_console() treats zero as no graphics console, so keep FB_TEXT_MODE as x86 does
   // zeroing it made verbose ARM boots discard a valid GOP framebuffer
   args->Video.v_display  = vi.display;
@@ -889,7 +905,7 @@ EFI_STATUS exit_boot_services_retry(
 #if defined(PD_ARCH_X86)
       fb_stripe(4, 0xffffffff);
 #endif
-      #if defined(XNU_LOADER_PLATFORM_SC8280XP)
+      #if defined(XNU_LOADER_PLATFORM_SC8280XP) || defined(XNU_LOADER_PLATFORM_YOGA_SLIM7X)
         // arm64 XNU never calls EFI runtime services, and the X13s handoff stalled in SetVirtualAddressMap
         // firmware keeps its physical mapping
         return EFI_SUCCESS;

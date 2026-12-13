@@ -134,8 +134,8 @@ endif()
 # at build time and surfaced to the sources as XNU_LOADER_PLATFORM_<NAME>.
 # Ignored for x86_64, which has no equivalent variation.
 set(XNU_LOADER_PLATFORM "bcm2837" CACHE STRING
-    "aarch64 target platform: bcm2837, generic, qemuvirt, sun50i or sg2002")
-set_property(CACHE XNU_LOADER_PLATFORM PROPERTY STRINGS bcm2837 generic qemuvirt sun50i sg2002)
+    "aarch64 target platform: bcm2837, generic, qemuvirt, sun50i, sg2002, sc8280xp or yoga-slim7x")
+set_property(CACHE XNU_LOADER_PLATFORM PROPERTY STRINGS bcm2837 generic qemuvirt sun50i sg2002 sc8280xp yoga-slim7x)
 
 set(XNU_LOADER_PLATFORM_DEFINES "")
 if(ARCH STREQUAL "aarch64")
@@ -149,11 +149,13 @@ if(ARCH STREQUAL "aarch64")
     set(XNU_LOADER_PLATFORM_DEFINES XNU_LOADER_PLATFORM_SUN50I)
   elseif(XNU_LOADER_PLATFORM STREQUAL "sg2002")
     set(XNU_LOADER_PLATFORM_DEFINES XNU_LOADER_PLATFORM_SG2002)
+  elseif(XNU_LOADER_PLATFORM STREQUAL "yoga-slim7x")
+    set(XNU_LOADER_PLATFORM_DEFINES XNU_LOADER_PLATFORM_YOGA_SLIM7X XNU_LOADER_KERNEL_4K)
   elseif(XNU_LOADER_PLATFORM STREQUAL "sc8280xp")
     set(XNU_LOADER_PLATFORM_DEFINES XNU_LOADER_PLATFORM_SC8280XP)
   else()
     message(FATAL_ERROR
-      "XNU_LOADER_PLATFORM must be bcm2837, generic, qemuvirt, sun50i, sg2002 or sc8280xp, "
+      "XNU_LOADER_PLATFORM must be bcm2837, generic, qemuvirt, sun50i, sg2002, sc8280xp or yoga-slim7x, "
       "got '${XNU_LOADER_PLATFORM}'")
   endif()
   message(STATUS "aarch64 platform: ${XNU_LOADER_PLATFORM}")
