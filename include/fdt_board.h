@@ -15,6 +15,8 @@ typedef struct {
   BOOLEAN from_fdt;
   BOOLEAN is_qemu_virt;
   BOOLEAN has_pci_ecam;
+  // the host bridge's config space from the fdt, zero when the tree did not give one
+  UINT64 pci_ecam_base, pci_ecam_size;
 
   UINT64 ram_base;
 

@@ -386,8 +386,14 @@ static VOID node_done(Level *lv, UINT32 depth, CONST CHAR8 *path, CONST CHAR8 *c
   if (node->disabled || !node->compat)
     return;
 
-  if (compat_has(node->compat, node->compat_len, "pci-host-ecam-generic"))
+  if (compat_has(node->compat, node->compat_len, "pci-host-ecam-generic")) {
     g_board.has_pci_ecam = TRUE;
+    // qemu virt moves the ecam below 4 GiB with highmem=off, as UTM does on some Macs
+    if (!g_board.pci_ecam_base && node_reg(lv, depth, 0, &base, &size) && size >= 0x100000ULL) {
+      g_board.pci_ecam_base = base;
+      g_board.pci_ecam_size = size;
+    }
+  }
 
   // arm,armv8-timer: secure, non-secure, virtual, hypervisor PPIs as (type, number, flags)
   if (!g_board.timer_virt_intid && node->interrupts && node->interrupts_len >= 36 &&

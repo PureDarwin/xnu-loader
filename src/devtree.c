@@ -1802,6 +1802,26 @@ EFI_STATUS dt_build(
     dt_prop_str(ctx, pci, "compatible", "pci-host-ecam-generic");
     dt_prop_u32(ctx, pci, "#address-cells", 3);
     dt_prop_u32(ctx, pci, "#size-cells", 2);
+    // firmware in ACPI mode installs no fdt, so MCFG's first allocation names the ecam there
+    if (!g_board.pci_ecam_base) {
+      UINT64 mcfg = acpi_find_table(ctx, "MCFG");
+      if (mcfg && *(UINT32 *)(UINTN)(mcfg + 4) >= 60) {
+        UINT64 base = *(UINT64 *)(UINTN)(mcfg + 44);
+        UINT8 first = *(UINT8 *)(UINTN)(mcfg + 54), last = *(UINT8 *)(UINTN)(mcfg + 55);
+        if (base && last >= first) {
+          // the allocation's base is where bus 0 would be, even when the first bus is not 0
+          g_board.pci_ecam_base = base;
+          g_board.pci_ecam_size = ((UINT64)last + 1) << 20;
+        }
+      }
+    }
+    // one MiB of config space per bus, PDArmPCI maps what pd-ecam names
+    if (g_board.pci_ecam_base && g_board.pci_ecam_size) {
+      UINT64 ecam[2] = { g_board.pci_ecam_base, g_board.pci_ecam_size };
+      UINT64 buses = g_board.pci_ecam_size >> 20;
+      bus_range[1] = (UINT32)((buses > 256 ? 256 : buses) - 1);
+      dt_prop(ctx, pci, "pd-ecam", ecam, sizeof(ecam));
+    }
     dt_prop(ctx, pci, "bus-range", bus_range, sizeof(bus_range));
   }
 #endif

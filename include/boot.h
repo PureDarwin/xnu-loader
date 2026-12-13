@@ -248,4 +248,7 @@ VOID boot_log_args(BootArgsState *state);
 
 EFI_STATUS exit_boot_services_retry(AppContext *ctx, EFI_HANDLE image, BootArgsState *state);
 
+// the physical address of the ACPI table with this 4-byte signature, 0 when there is none
+UINT64 acpi_find_table(AppContext *ctx, const CHAR8 *sig);
+
 #endif
