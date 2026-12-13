@@ -37,6 +37,10 @@
         arch = "aarch64";
         platform = "sun50i";
       };
+      arm64-yoga-slim7x = pkgs.pkgsCross.aarch64-multiplatform.callPackage ./. {
+        arch = "aarch64";
+        platform = "yoga-slim7x";
+      };
       arm64-sc8280xp = pkgs.pkgsCross.aarch64-multiplatform.callPackage ./. {
         arch = "aarch64";
         platform = "sc8280xp";

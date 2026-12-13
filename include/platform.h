@@ -14,7 +14,7 @@
 // BCM2837 is described by its own code (mailbox, no usable DTB), every other board by the firmware DTB
 // qemuvirt, sun50i and sg2002 only pick the no-DTB defaults and keep their old arm-io window
 #if defined(XNU_LOADER_PLATFORM_QEMUVIRT) || defined(XNU_LOADER_PLATFORM_SUN50I) || \
-    defined(XNU_LOADER_PLATFORM_SG2002) || defined(XNU_LOADER_PLATFORM_SC8280XP)
+    defined(XNU_LOADER_PLATFORM_SG2002) || defined(XNU_LOADER_PLATFORM_SC8280XP) || defined(XNU_LOADER_PLATFORM_YOGA_SLIM7X)
 #undef XNU_LOADER_PLATFORM_GENERIC
 #define XNU_LOADER_PLATFORM_GENERIC 1
 #endif

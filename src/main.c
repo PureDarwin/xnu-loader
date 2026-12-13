@@ -1294,6 +1294,9 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st) {
   if (EFI_ERROR(status))
     return boot_failed(status);
 
+#if defined(XNU_LOADER_PLATFORM_YOGA_SLIM7X)
+  (void)uefi_call_wrapper(st->BootServices->SetWatchdogTimer, 4, 0, 0, 0, NULL);
+#endif
   read_boot_args(b);
   log_platform(b);
   status = read_kernel(b);
