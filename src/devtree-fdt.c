@@ -487,9 +487,13 @@ EFI_STATUS dt_import_fdt(AppContext *ctx, DeviceTreeNode *root, DeviceTreeNode *
         add_dma32(ctx, lv->node, v, len);
         continue;
       }
-      // the root keeps the loader's compatible and model, the platform expert matches on them
-      if (depth == 1 && (str_eq(pname, "compatible") || str_eq(pname, "model")))
+      // the root keeps the loader's compatible and model, the platform expert matches on them,
+      // the board's own identity goes under pd,board-* names
+      if (depth == 1 && (str_eq(pname, "compatible") || str_eq(pname, "model"))) {
+        add_prop(ctx, lv->node, str_eq(pname, "model") ? (const CHAR8 *)"pd,board-model"
+                                                     : (const CHAR8 *)"pd,board-compatible", v, len);
         continue;
+      }
 #endif
       // a device's interrupts-extended outranks its interrupts and interrupt-parent
       BOOLEAN split = lv->has_irq_ext && !lv->is_irq_controller;
