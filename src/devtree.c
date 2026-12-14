@@ -208,9 +208,8 @@ static void dt_prop_u32(AppContext *ctx, DeviceTreeNode *node, const CHAR8 *name
   dt_prop(ctx, node, name, &val, 4);
 }
 
-// the SMBIOS system UUID, for the 16-byte /options platform-uuid that
-// IOPlatformExpertDevice::generatePlatformUUID() reads on x86_64
-static BOOLEAN smbios_system_uuid(AppContext *ctx, UINT8 out[16]) {
+// the SMBIOS structure table from the firmware's entry point, a 3.x entry point wins over 2.x
+static UINT8 *smbios_table(AppContext *ctx, UINTN *len_out) {
   static const EFI_GUID smbios_guid  =
     {0xeb9d2d31,0x2d88,0x11d3,{0x9a,0x16,0x00,0x90,0x27,0x3f,0xc1,0x4d}};
   static const EFI_GUID smbios3_guid =
@@ -249,9 +248,17 @@ static BOOLEAN smbios_system_uuid(AppContext *ctx, UINT8 out[16]) {
     }
   }
 
-  if (!tables || tables_len < 4) return FALSE;
+  if (!tables || tables_len < 4) return NULL;
+  *len_out = tables_len;
+  return tables;
+}
 
-  // walk the structure table for type 1 (system information)
+// the type 1 (system information) structure, NULL when there is none
+static UINT8 *smbios_type1(AppContext *ctx, UINT8 **end_out) {
+  UINTN  tables_len = 0;
+  UINT8 *tables = smbios_table(ctx, &tables_len);
+  if (!tables) return NULL;
+
   UINT8 *p   = tables;
   UINT8 *end = tables + tables_len;
   while (p + 4 <= end) {
@@ -261,23 +268,9 @@ static BOOLEAN smbios_system_uuid(AppContext *ctx, UINT8 out[16]) {
     if (p + hdr > end) break;
 
     if (type == 127) break;                  // end-of-table
-    if (type == 1 && hdr >= 0x18) {          // UUID at offset 0x08
-      UINT8 *u = p + 0x08;
-      // all-zero and all-ones mean "not settable"
-      BOOLEAN all0 = TRUE, all1 = TRUE;
-      for (UINTN i = 0; i < 16; i++) {
-        if (u[i] != 0x00) all0 = FALSE;
-        if (u[i] != 0xFF) all1 = FALSE;
-      }
-      if (!all0 && !all1) {
-        // SMBIOS >= 2.6 stores the first three fields little-endian, swapped so the value
-        // matches what the host reports for this machine
-        out[0]=u[3]; out[1]=u[2]; out[2]=u[1]; out[3]=u[0];
-        out[4]=u[5]; out[5]=u[4];
-        out[6]=u[7]; out[7]=u[6];
-        for (UINTN i = 8; i < 16; i++) out[i] = u[i];
-        return TRUE;
-      }
+    if (type == 1) {
+      *end_out = end;
+      return p;
     }
 
     // skip the formatted area, then the double-NUL-terminated string set
@@ -285,7 +278,105 @@ static BOOLEAN smbios_system_uuid(AppContext *ctx, UINT8 out[16]) {
     while (p + 1 < end && !(p[0] == 0 && p[1] == 0)) p++;
     p += 2;
   }
+  return NULL;
+}
+
+// string number idx (1-based) of the structure at p, NULL for 0 or a missing one
+static const CHAR8 *smbios_string(UINT8 *p, UINT8 *end, UINT8 idx) {
+  if (idx == 0) return NULL;
+  const CHAR8 *str = (const CHAR8 *)(p + p[1]);
+  while ((UINT8 *)str < end && *str) {
+    if (--idx == 0) return str;
+    while ((UINT8 *)str < end && *str) str++;
+    str++;
+  }
+  return NULL;
+}
+
+// the SMBIOS system UUID, for the 16-byte /options platform-uuid that
+// IOPlatformExpertDevice::generatePlatformUUID() reads on x86_64
+static BOOLEAN smbios_system_uuid(AppContext *ctx, UINT8 out[16]) {
+  UINT8 *end = NULL;
+  UINT8 *p = smbios_type1(ctx, &end);
+  if (!p) return FALSE;
+
+  if (p[1] >= 0x18) {                       // UUID at offset 0x08
+    UINT8 *u = p + 0x08;
+    // all-zero and all-ones mean "not settable"
+    BOOLEAN all0 = TRUE, all1 = TRUE;
+    for (UINTN i = 0; i < 16; i++) {
+      if (u[i] != 0x00) all0 = FALSE;
+      if (u[i] != 0xFF) all1 = FALSE;
+    }
+    if (!all0 && !all1) {
+      // SMBIOS >= 2.6 stores the first three fields little-endian, swapped so the value
+      // matches what the host reports for this machine
+      out[0]=u[3]; out[1]=u[2]; out[2]=u[1]; out[3]=u[0];
+      out[4]=u[5]; out[5]=u[4];
+      out[6]=u[7]; out[7]=u[6];
+      for (UINTN i = 8; i < 16; i++) out[i] = u[i];
+      return TRUE;
+    }
+  }
   return FALSE;
+}
+
+// TRUE when a starts with the n characters of b
+static BOOLEAN smbios_prefix(const CHAR8 *a, const CHAR8 *b, UINTN n) {
+  for (UINTN i = 0; i < n; i++)
+    if (a[i] != b[i]) return FALSE;
+  return TRUE;
+}
+
+// a vendor placeholder rather than a name
+static BOOLEAN smbios_junk(const CHAR8 *s) {
+  static const CHAR8 *junk[] = {
+    "None", "Not Applicable", "Not Specified", "Default string", "System Version",
+    "System Product Name", "System manufacturer", "To be filled by O.E.M.", "O.E.M.", "INVALID", "Unknown",
+  };
+  if (!s) return TRUE;
+  while (*s == ' ') s++;
+  if (!*s) return TRUE;
+  for (UINTN i = 0; i < sizeof(junk) / sizeof(junk[0]); i++)
+    if (smbios_prefix(s, junk[i], dt_ascii_len(junk[i]) + 1)) return TRUE;
+  return FALSE;
+}
+
+// the machine's name from SMBIOS type 1 for the root model, FALSE when there is none or
+// the firmware is QEMU's, which keeps the "ACPI" placeholder and with it the virtual machine identity.
+// Lenovo puts the machine type in Product Name ("83ED", "21BXCTO1WW") and the marketing name
+// in Version ("Yoga Slim 7 14Q8X9", "ThinkPad X13s Gen 1"), most others the name in Product Name
+static BOOLEAN smbios_system_model(AppContext *ctx, CHAR8 *out, UINTN len) {
+  UINT8 *end = NULL;
+  UINT8 *p = smbios_type1(ctx, &end);
+  if (!p || p[1] < 0x08 || len < 2) return FALSE;
+
+  const CHAR8 *maker   = smbios_string(p, end, p[0x04]);
+  const CHAR8 *product = smbios_string(p, end, p[0x05]);
+  const CHAR8 *version = smbios_string(p, end, p[0x06]);
+  if (smbios_junk(maker)) maker = NULL;
+  if (maker && smbios_prefix(maker, "QEMU", 4)) return FALSE;
+
+  const CHAR8 *name = product;
+  BOOLEAN lenovo = maker && smbios_prefix(maker, "LENOVO", 7);
+  if (lenovo && !smbios_junk(version)) name = version;
+  if (smbios_junk(name)) return FALSE;
+
+  UINTN n = 0;
+  if (maker) {
+    // the name alone when it already starts with the maker
+    const CHAR8 *m = lenovo ? (const CHAR8 *)"Lenovo" : maker;
+    UINTN ml = dt_ascii_len(m);
+    if (!smbios_prefix(name, m, ml) && !smbios_prefix(name, maker, ml)) {
+      for (; *m && n + 2 < len; m++) out[n++] = *m;
+      out[n++] = ' ';
+    }
+  }
+  for (; *name && n + 1 < len; name++) out[n++] = *name;
+  // trailing spaces are common padding
+  while (n > 0 && out[n - 1] == ' ') n--;
+  out[n] = 0;
+  return n > 0;
 }
 
 #if defined(__aarch64__)
@@ -1840,7 +1931,16 @@ EFI_STATUS dt_build(
   // AppleI386GenericPlatform matches on these two root properties
   // without them no IOKit driver starts and XNU hangs waiting for root
   dt_prop_str(ctx, root, "compatible", "ACPI");
+#if defined(__aarch64__)
+  // on arm64 the model names the machine from SMBIOS when it is not QEMU's, the platform
+  // expert tells a real machine from QEMU virt by it
+  {
+    static CHAR8 model[128];
+    dt_prop_str(ctx, root, "model", smbios_system_model(ctx, model, sizeof(model)) ? model : (CHAR8 *)"ACPI");
+  }
+#else
   dt_prop_str(ctx, root, "model", "ACPI");
+#endif
 #if defined(__aarch64__) && defined(XNU_LOADER_PLATFORM_GENERIC)
   // a real board's enabled devices come over from its tree so the platform expert publishes nubs
   // for them, QEMU virt keeps the tree it always had
