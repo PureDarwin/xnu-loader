@@ -240,6 +240,7 @@ VOID boot_save_panic_log(AppContext *ctx);
 BOOLEAN boot_cmdline_has_flag(const CHAR8 *cmdline, const CHAR8 *flag);
 #if defined(__aarch64__) || defined(__riscv)
 EFI_STATUS arm64_boot_fill_video(AppContext *ctx, arm64_boot_args *args);
+void arm64_boot_draw_logo(arm64_boot_args *args);
 #endif
 
 VOID boot_free_args(AppContext *ctx, BootArgsState *state);
