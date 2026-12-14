@@ -8,7 +8,8 @@ static BOOLEAN log_screen_off;
 
 // a graphical boot keeps the log on serial so only the logo reaches the screen
 VOID log_screen_quiet(VOID) {
-#if !defined(__aarch64__) && !defined(__riscv)
+// arm64-virt has its PL011 as ConOut, the Yoga has only the panel
+#if (!defined(__aarch64__) && !defined(__riscv)) || defined(XNU_LOADER_PLATFORM_YOGA_SLIM7X)
   log_screen_off = TRUE;
   if (ST != NULL && ST->ConOut != NULL)
     uefi_call_wrapper(ST->ConOut->ClearScreen, 1, ST->ConOut);
