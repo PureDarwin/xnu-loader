@@ -1251,6 +1251,24 @@ static VOID relocate_and_jump(BootRun *b) {
 #endif
 }
 
+// a stage failed before ExitBootServices: the reason is on the screen, but returning at once lets the firmware
+// redraw its boot menu over it within a second, so wait for a key first. Keys typed during the boot (V, S)
+// are dropped so they don't skip the message, and the firmware's boot watchdog is off while we wait
+static EFI_STATUS boot_failed(EFI_STATUS status) {
+  EFI_INPUT_KEY key;
+  UINTN index;
+
+  if (ST == NULL || ST->ConIn == NULL || ST->BootServices == NULL)
+    return status;
+  Print(L"\r\nxnu-loader: boot failed (%r). Press any key to return to the firmware.\r\n", status);
+  uefi_call_wrapper(ST->BootServices->SetWatchdogTimer, 4, 0, 0, 0, NULL);
+  while (!EFI_ERROR(uefi_call_wrapper(ST->ConIn->ReadKeyStroke, 2, ST->ConIn, &key)))
+    ;
+  if (!EFI_ERROR(uefi_call_wrapper(ST->BootServices->WaitForEvent, 3, 1, &ST->ConIn->WaitForKey, &index)))
+    uefi_call_wrapper(ST->ConIn->ReadKeyStroke, 2, ST->ConIn, &key);
+  return status;
+}
+
 EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st) {
   BootRun run;
   BootRun *b = &run;
@@ -1274,22 +1292,23 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st) {
 
   status = app_init(&b->ctx, image, st);
   if (EFI_ERROR(status))
-    return status;
+    return boot_failed(status);
 
   read_boot_args(b);
   log_platform(b);
   status = read_kernel(b);
   if (EFI_ERROR(status))
-    return status;
+    return boot_failed(status);
   status = place_kernel(b);
   if (EFI_ERROR(status))
-    return status;
+    return boot_failed(status);
   status = prepare_handoff(b);
   if (EFI_ERROR(status))
-    return status;
+    return boot_failed(status);
+  // a failed ExitBootServices leaves boot services up, so the wait still works
   status = leave_firmware(b);
   if (EFI_ERROR(status))
-    return status;
+    return boot_failed(status);
   relocate_and_jump(b);
   return EFI_LOAD_ERROR;
 }
