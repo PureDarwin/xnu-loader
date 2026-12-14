@@ -166,6 +166,31 @@ static void commit_simplefb(void) {
     z[i] = 0;
 }
 
+// stage bars: with no reachable UART, a bar per step drawn into the device tree's simple-framebuffer shows how
+// far the loader got, stacked down from the middle of the screen. Off unless built with
+// -DXNU_LOADER_FB_STAGE_BARS. 1 white tree parsed, 2 yellow MMU on, 3 green initrd read, 4 cyan handing over
+#if defined(XNU_LOADER_FB_STAGE_BARS)
+#define STAGE_BAR_HEIGHT 48
+#define STAGE_BAR_GAP    8
+static void stage_bar(UINT32 n, UINT32 argb) {
+  EfiEmuFramebuffer *fb = &boot_info.framebuffer;
+  if (!fb->valid || fb->height < (n + 1) * STAGE_BAR_HEIGHT + fb->height / 2)
+    return;
+  UINT32 y0 = (UINT32)fb->height / 2 + (n - 1) * STAGE_BAR_HEIGHT;
+  for (UINT32 y = y0; y < y0 + STAGE_BAR_HEIGHT - STAGE_BAR_GAP; ++y) {
+    volatile UINT32 *row = (volatile UINT32 *)(UINTN)(fb->base + (UINT64)y * fb->pixels_per_scanline * 4);
+    for (UINT32 x = 0; x < fb->width; ++x)
+      row[x] = argb;
+    // the display reads DRAM, so the lines leave the cache once the MMU has turned it on
+    for (UINT64 a = (UINT64)(UINTN)row & ~63ULL; a < (UINT64)(UINTN)(row + fb->width); a += 64)
+      __asm__ volatile("dc civac, %0" :: "r"(a) : "memory");
+  }
+  __asm__ volatile("dsb sy" ::: "memory");
+}
+#else
+#define stage_bar(n, argb) do { } while (0)
+#endif
+
 static void add_reserved(UINT64 base, UINT64 size) {
   if (size && nreserved < MAX_RESERVED) {
     reserved[nreserved].base = base;
@@ -492,10 +517,12 @@ void kernel_arm64_main(UINT64 fdt) {
       __asm__ volatile(XNU_LOADER_WAIT);
   }
   parse_fdt(fdt);
+  stage_bar(1, 0xffffffff);
   serial_puts8((CONST CHAR8 *)"xnu-loader kernel: device tree parsed, enabling the MMU\n");
   MARK('F');
   arm64_enable_mmu();
   MARK('M');
+  stage_bar(2, 0xffffff00);
   serial_reinit();
   efiemu_debug_string("xnu-loader kernel: arm64 Image entry\n");
   log_ranges("ram", ram, nram);
@@ -521,6 +548,7 @@ void kernel_arm64_main(UINT64 fdt) {
   }
   if (!have_initrd)
     efiemu_debug_string("xnu-loader kernel: no initrd\n");
+  stage_bar(3, 0xff00ff00);
   MARK('I');
   build_memory_map();
   if (cmdline[0])
@@ -531,6 +559,7 @@ void kernel_arm64_main(UINT64 fdt) {
       __asm__ volatile(XNU_LOADER_WAIT);
   }
   MARK('E');
+  stage_bar(4, 0xff00ffff);
   efiemu_main(&boot_info);
 #if defined(XNU_LOADER_HANG_WDT)
   // nothing was booted: on a board with no console a reset beats a hang,
