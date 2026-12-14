@@ -42,12 +42,18 @@
 .endm
 #endif
 
+/* text_offset: 0 suits u-boot and most loaders. Qualcomm's ABL on the pixel 3a refuses a boot image whose
+ * kernel says 0 ("Error verifying the received boot.img: Invalid Parameter") and takes the classic 0x80000 */
+#if !defined(XNU_LOADER_TEXT_OFFSET)
+#define XNU_LOADER_TEXT_OFFSET 0
+#endif
+
 .section .text.linux_entry, "ax"
 .globl _start
 _start:
   b primary_entry                 /* code0 */
   .long 0                         /* code1 */
-  .quad 0                         /* text_offset */
+  .quad XNU_LOADER_TEXT_OFFSET    /* text_offset */
   .quad __image_size              /* image_size, including .bss */
   .quad 0xa                       /* little-endian, 4K pages, place anywhere */
   .quad 0

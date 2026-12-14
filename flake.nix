@@ -115,6 +115,13 @@
       kernel-arm64-generic = pkgs.pkgsCross.aarch64-multiplatform.callPackage ./kernel/arm64.nix {
         platform = "generic";
       };
+      # the pixel 3a (sdm670): its ABL wants text_offset 0x80000, and stage bars in the boot splash framebuffer
+      # show progress without the usb-c debug uart
+      kernel-arm64-sdm670 = pkgs.pkgsCross.aarch64-multiplatform.callPackage ./kernel/arm64.nix {
+        platform = "generic";
+        stageBars = true;
+        textOffset = "0x80000";
+      };
       kernel-arm64-a733 = pkgs.pkgsCross.aarch64-multiplatform.callPackage ./kernel/arm64.nix {
         platform = "generic";
         markUart = "0x02500000";
