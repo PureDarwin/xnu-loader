@@ -141,6 +141,61 @@ static VOID boot_keys_apply(AppContext *ctx, CONST CHAR8 **cmdline, BOOLEAN *own
   log_info(L"boot keys: using \"%a\"\r\n", copy);
 }
 
+#if defined(__aarch64__)
+// days from 1970-01-01 to a proleptic Gregorian date
+static INT64 days_from_civil(INT64 y, UINT32 m, UINT32 d) {
+  y -= m <= 2;
+  INT64 era = (y >= 0 ? y : y - 399) / 400;
+  UINT32 yoe = (UINT32)(y - era * 400);
+  UINT32 doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+  UINT32 doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+  return era * 146097 + (INT64)doe - 719468;
+}
+
+// arm64 XNU has no RTC driver on most boards, so the firmware clock goes over as pdtime=
+// A clock in local time with no zone (the Windows default) is taken as UTC
+static VOID boot_time_apply(AppContext *ctx, CONST CHAR8 **cmdline, BOOLEAN *owned) {
+  EFI_TIME t;
+  CHAR8 num[24], *copy = NULL;
+  UINTN len = 0, n = 0;
+  INT64 secs;
+
+  for (CONST CHAR8 *p = *cmdline; *p; p++) {
+    if ((p == *cmdline || p[-1] == ' ') && CompareMem(p, "pdtime=", 7) == 0)
+      return;
+  }
+  if (ST == NULL || ST->RuntimeServices == NULL ||
+      EFI_ERROR(uefi_call_wrapper(ST->RuntimeServices->GetTime, 2, &t, NULL)) ||
+      t.Year < 1970 || t.Month < 1 || t.Month > 12 || t.Day < 1 || t.Day > 31)
+    return;
+  secs = days_from_civil(t.Year, t.Month, t.Day) * 86400 + t.Hour * 3600 + t.Minute * 60 + t.Second;
+  if (t.TimeZone != EFI_UNSPECIFIED_TIMEZONE)
+    secs += (INT64)t.TimeZone * 60;
+  if (secs <= 0)
+    return;
+  do {
+    num[n++] = (CHAR8)('0' + secs % 10);
+    secs /= 10;
+  } while (secs > 0 && n < sizeof(num));
+
+  while ((*cmdline)[len] != '\0')
+    len++;
+  if (EFI_ERROR(uefi_call_wrapper(ctx->bs->AllocatePool, 3, EfiLoaderData, len + 8 + n + 1, (VOID **)&copy)))
+    return;
+  CopyMem(copy, *cmdline, len);
+  CopyMem(copy + len, " pdtime=", 8);
+  len += 8;
+  while (n > 0)
+    copy[len++] = num[--n];
+  copy[len] = '\0';
+  if (*owned)
+    app_free_pool(ctx, (VOID *)(UINTN)*cmdline);
+  *cmdline = copy, *owned = TRUE;
+  log_info(L"firmware clock: %04u-%02u-%02u %02u:%02u:%02u, zone %d\r\n", t.Year, t.Month, t.Day,
+           t.Hour, t.Minute, t.Second, (INT32)t.TimeZone);
+}
+#endif
+
 // appends a space unless the command line has rd= already. unused, its call in
 // prepare_handoff is commented out until a ramdisk root works
 __attribute__((unused))
@@ -666,6 +721,9 @@ static VOID read_boot_args(BootRun *b) {
     log_info(L"no boot-args.txt found (%r); using default boot args\r\n", args_status);
   }
   boot_keys_apply(&b->ctx, &b->cmdline, &b->cmdline_owned);
+#if defined(__aarch64__)
+  boot_time_apply(&b->ctx, &b->cmdline, &b->cmdline_owned);
+#endif
   if (!boot_cmdline_has_flag(b->cmdline, (const CHAR8 *)"-v"))
     log_screen_quiet();
   boot_save_panic_log(&b->ctx);
