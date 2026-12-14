@@ -1076,7 +1076,11 @@ static EFI_STATUS prepare_handoff(BootRun *b) {
   log_handoff(b);
 #endif
 
-#if (!defined(__aarch64__) && !defined(__riscv)) || defined(XNU_LOADER_PLATFORM_YOGA_SLIM7X)
+#if defined(XNU_LOADER_PLATFORM_YOGA_SLIM7X)
+  // last thing before the handoff, so no later log line lands on the boot screen
+  arm64_boot_draw_logo(b->arm64_args);
+#endif
+#if !defined(__aarch64__) && !defined(__riscv)
   // last thing before the handoff, so no later log line lands on the boot screen
   boot_draw_logo(b->boot_state.args);
 #if defined(PD_ARCH_X86)
