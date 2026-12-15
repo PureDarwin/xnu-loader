@@ -1557,6 +1557,19 @@ EFI_STATUS dt_build(
              (UINT64)ctx->ramdisk_phys, ctx->ramdisk_size);
   }
 
+  for (UINTN i = 0; i < ctx->firmware_count; i++) {
+    if (memory_map == NULL) {
+      memory_map = dt_create_node(ctx);
+      dt_prop_str(ctx, memory_map, "name", "memory-map");
+    }
+    MemoryMapFileInfo fw_info;
+    fw_info.paddr = (UINT64)ctx->firmware[i].phys;
+    fw_info.length = ctx->firmware[i].size;
+    dt_prop(ctx, memory_map, ctx->firmware[i].name, &fw_info, sizeof(fw_info));
+    log_info(L"DT: %a at 0x%lx size=0x%lx\r\n", ctx->firmware[i].name,
+             (UINT64)fw_info.paddr, fw_info.length);
+  }
+
   if (memory_map != NULL)
     dt_add_child(ctx, chosen, memory_map);
 
