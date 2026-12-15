@@ -26,6 +26,8 @@ typedef struct {
   BOOLEAN own_irq_parent, has_irq_ext, is_irq_controller, added_irq_parent;
   UINT32 irq_parent;
   BOOLEAN skip;
+  // the firmware's /cpus, the loader keeps only its idle states
+  BOOLEAN cpus_shell;
   // status says the device is off, or the node is a pin controller whose children are pin groups
   BOOLEAN disabled, is_pinctrl;
   // the first address in reg, a cpu node's hart id
@@ -391,7 +393,8 @@ static BOOLEAN arm64_leave_out(UINT32 depth, const CHAR8 *name, FdtLevel *lv, Fd
 }
 #endif
 
-EFI_STATUS dt_import_fdt(AppContext *ctx, DeviceTreeNode *root, DeviceTreeNode *chosen) {
+EFI_STATUS dt_import_fdt(AppContext *ctx, DeviceTreeNode *root, DeviceTreeNode *chosen,
+                         DeviceTreeNode *idle_holder) {
   const UINT8 *h = find_fdt(ctx);
   if (!h) {
     log_error(L"DT: no flattened device tree from firmware\r\n");
@@ -433,6 +436,12 @@ EFI_STATUS dt_import_fdt(AppContext *ctx, DeviceTreeNode *root, DeviceTreeNode *
         lv->node = root;
       } else if (up->skip || (depth == 1 && str_eq(name, "chosen"))) {
         // /chosen is the loader's own, only stdout-path comes over
+        lv->skip = TRUE;
+      } else if (depth == 1 && idle_holder && str_eq(name, "cpus")) {
+        lv->node = idle_holder;
+        lv->cpus_shell = TRUE;
+      } else if (up->cpus_shell && !str_eq(name, "idle-states") && !str_eq(name, "domain-idle-states")) {
+        // the loader writes the cpu nodes itself
         lv->skip = TRUE;
 #if defined(__aarch64__)
       } else if (arm64_leave_out(depth, name, lv, up)) {
@@ -476,6 +485,8 @@ EFI_STATUS dt_import_fdt(AppContext *ctx, DeviceTreeNode *root, DeviceTreeNode *
       if (depth == 0)
         continue;
       FdtLevel *lv = &levels[depth - 1];
+      if (lv->cpus_shell)
+        continue;
       if (lv->skip) {
         if (depth == 2 && chosen && str_eq(pname, "stdout-path") && looks_like_strings(v, len))
           add_prop(ctx, chosen, "stdout-path", v, len);

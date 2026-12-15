@@ -1699,6 +1699,8 @@ EFI_STATUS dt_build(
   dt_add_child(ctx, efi, kcompat);
 
 #if defined(__aarch64__)
+  // xnu takes every child of /cpus for a cpu, so the firmware's idle states go under /psci
+  DeviceTreeNode *idle_states = dt_create_node(ctx);
   DeviceTreeNode *cpus = dt_create_node(ctx);
   dt_prop_str(ctx, cpus, "name", "cpus");
 
@@ -1906,7 +1908,7 @@ EFI_STATUS dt_build(
   dt_prop_str(ctx, root, "name", "device-tree");
 #if defined(__riscv)
   // the board's own nodes, compatible and model come over from the fdt
-  status = dt_import_fdt(ctx, root, chosen);
+  status = dt_import_fdt(ctx, root, chosen, NULL);
   if (EFI_ERROR(status)) {
     uefi_call_wrapper(ctx->bs->FreePages, 2, dt_addr, XNU_DEVTREE_PAGES);
     return status;
@@ -1930,7 +1932,7 @@ EFI_STATUS dt_build(
   // for them, QEMU virt keeps the tree it always had
 #if !defined(XNU_LOADER_NO_FDT_IMPORT)
   if (g_board.from_fdt && !g_board.is_qemu_virt)
-    dt_import_fdt(ctx, root, chosen);
+    dt_import_fdt(ctx, root, chosen, idle_states);
 #endif
 #endif
 #endif
@@ -1970,6 +1972,8 @@ EFI_STATUS dt_build(
     dt_prop_str(ctx, psci, "name", "psci");
     dt_prop_str(ctx, psci, "compatible", "arm,psci-1.0");
     dt_prop_str(ctx, psci, "method", g_board.psci_method == 2 ? "smc" : "hvc");
+    for (UINT32 i = 0; i < idle_states->nChildren; i++)
+      dt_add_child(ctx, psci, idle_states->children[i]);
     dt_add_child(ctx, root, psci);
   }
 #endif
