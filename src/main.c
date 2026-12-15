@@ -409,6 +409,87 @@ static EFI_STATUS load_ramdisk(AppContext *ctx) {
   return EFI_SUCCESS;
 }
 
+#if defined(__aarch64__)
+// every regular file in \EFI\BOOT\firmware goes into pages placed like the ramdisk's, the kernel finds them
+// in /chosen/memory-map as Firmware-<name>. a missing directory is not an error and one bad file skips only itself
+static VOID load_firmware(AppContext *ctx) {
+  EFI_FILE_PROTOCOL *root = NULL, *dir = NULL;
+  UINT64 info_buf[128];
+  UINT64 total = 0;
+  EFI_STATUS status;
+
+  status = app_open_self_volume(ctx, &root);
+  if (!EFI_ERROR(status)) {
+    status = file_open(root, L"\\EFI\\BOOT\\firmware", EFI_FILE_MODE_READ, 0, &dir);
+    uefi_call_wrapper(root->Close, 1, root);
+  }
+  if (EFI_ERROR(status)) {
+    log_info(L"no firmware directory (%r); continuing without firmware\r\n", status);
+    return;
+  }
+
+  for (;;) {
+    EFI_FILE_INFO *info = (EFI_FILE_INFO *)info_buf;
+    UINTN info_size = sizeof(info_buf);
+    EFI_FILE_PROTOCOL *file = NULL;
+    LowMemBuffer storage = {0};
+    FirmwareFile *fw;
+    UINTN len, size, done = 0;
+
+    status = uefi_call_wrapper(dir->Read, 3, dir, &info_size, info);
+    if (EFI_ERROR(status) || info_size == 0)
+      break;
+    if ((info->Attribute & EFI_FILE_DIRECTORY) || info->FileSize == 0)
+      continue;
+    if (ctx->firmware_count == FIRMWARE_MAX_FILES) {
+      log_info(L"firmware %s skipped, too many files\r\n", info->FileName);
+      continue;
+    }
+    if (total + info->FileSize > FIRMWARE_MAX_BYTES) {
+      log_info(L"firmware %s skipped, over the %lu MB limit\r\n", info->FileName,
+               FIRMWARE_MAX_BYTES >> 20);
+      continue;
+    }
+
+    // the property name holds 31 characters
+    fw = &ctx->firmware[ctx->firmware_count];
+    CopyMem(fw->name, "Firmware-", 9);
+    len = 9;
+    for (CONST CHAR16 *c = info->FileName; *c && *c <= 0x7E && len < sizeof(fw->name) - 1; c++)
+      fw->name[len++] = (CHAR8)*c;
+    if (info->FileName[len - 9] != 0) {
+      log_info(L"firmware %s skipped, name is not plain ASCII or is too long\r\n", info->FileName);
+      continue;
+    }
+    fw->name[len] = 0;
+
+    size = (UINTN)info->FileSize;
+    status = file_open(dir, info->FileName, EFI_FILE_MODE_READ, 0, &file);
+    if (!EFI_ERROR(status))
+      status = ramdisk_alloc(ctx, size, &storage);
+    if (!EFI_ERROR(status))
+      status = read_all(file, (UINT8 *)storage.ptr, size, &done);
+    if (file)
+      uefi_call_wrapper(file->Close, 1, file);
+    if (EFI_ERROR(status)) {
+      lowmem_free(ctx, &storage);
+      log_error(L"firmware %s skipped: %r\r\n", info->FileName, status);
+      continue;
+    }
+
+    fw->phys = storage.phys;
+    fw->size = size;
+    fw->alloc_size = (UINT64)(storage.pages << EFI_PAGE_SHIFT);
+    ctx->firmware_count++;
+    total += size;
+    log_info(L"loaded firmware %s phys=0x%lx size=0x%lx\r\n", info->FileName, (UINT64)fw->phys, (UINT64)fw->size);
+  }
+  uefi_call_wrapper(dir->Close, 1, dir);
+  if (ctx->firmware_count == 0)
+    log_info(L"firmware directory is empty; continuing without firmware\r\n");
+}
+#endif
+
 #if defined(PD_ARCH_X86)
 // on the loader's own stack after ExitBootServices: copy the staged kernel into place, check it landed, jump
 static VOID finish_boot_and_jump(VOID *unused) {
@@ -1007,11 +1088,19 @@ static EFI_STATUS build_arm64_boot_args(BootRun *b) {
   }
   b->arm64_args->memSizeActual = arm64_physical_mem_size;
   // a ramdisk above the boot-info block must stay out of the vm's free pages
+  UINT64 top = b->arm64_args->topOfKernelData;
+  UINT64 mem_end = arm64_phys_base + arm64_physical_mem_size;
   if (b->ctx.ramdisk_size != 0 && b->ctx.ramdisk_phys >= XNU_BOOTINFO_END &&
-      b->ctx.ramdisk_phys + b->ctx.ramdisk_size <= arm64_phys_base + arm64_physical_mem_size) {
-    b->arm64_args->topOfKernelData =
-        (b->ctx.ramdisk_phys + b->ctx.ramdisk_size + XNU_BOOTINFO_ALIGN - 1) & ~(XNU_BOOTINFO_ALIGN - 1);
+      b->ctx.ramdisk_phys + b->ctx.ramdisk_size <= mem_end)
+    top = b->ctx.ramdisk_phys + b->ctx.ramdisk_size;
+  // firmware files above the boot-info block get the same cover
+  for (UINTN i = 0; i < b->ctx.firmware_count; i++) {
+    UINT64 end = b->ctx.firmware[i].phys + b->ctx.firmware[i].alloc_size;
+    if (b->ctx.firmware[i].phys >= XNU_BOOTINFO_END && end <= mem_end && end > top)
+      top = end;
   }
+  if (top != b->arm64_args->topOfKernelData)
+    b->arm64_args->topOfKernelData = (top + XNU_BOOTINFO_ALIGN - 1) & ~(XNU_BOOTINFO_ALIGN - 1);
   return EFI_SUCCESS;
 }
 #endif
@@ -1056,6 +1145,9 @@ static EFI_STATUS prepare_handoff(BootRun *b) {
   status = load_ramdisk(&b->ctx);
   if (EFI_ERROR(status))
     return status;
+#if defined(__aarch64__)
+  load_firmware(&b->ctx);
+#endif
 
   // boot_build_args allocates the boot-info block itself, so the guard comes off first
   ReleaseBootInfoGuard(&b->ctx, &b->bootinfo_guard_base, &b->bootinfo_guard_pages);
@@ -1325,6 +1417,8 @@ static VOID relocate_and_jump(BootRun *b) {
                      b->ctx.kernel_region_end - (b->ctx.kernel_region_base - XNU_BOOTINFO_ALIGN));
   arm64_clean_to_poc(XNU_BOOTINFO_BASE, XNU_BOOTINFO_END - XNU_BOOTINFO_BASE);
   arm64_clean_to_poc(b->ctx.ramdisk_phys, b->ctx.ramdisk_size);
+  for (UINTN i = 0; i < b->ctx.firmware_count; i++)
+    arm64_clean_to_poc(b->ctx.firmware[i].phys, b->ctx.firmware[i].alloc_size);
   __asm__ volatile("ic iallu; dsb ish; isb" : : : "memory");
   serial_mark((CONST CHAR8 *)"jumping to kernel");
   jump_to_xnu(g_jump_entry, g_jump_args, g_jump_stack);

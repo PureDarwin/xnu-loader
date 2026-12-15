@@ -88,6 +88,17 @@ static inline VOID *XnuSetMem(VOID *dst, UINTN n, UINT8 val) {
 #define CopyMem(dst, src, n) XnuCopyMem((VOID *)(UINTN)(dst), (const VOID *)(UINTN)(src), (UINTN)(n))
 #define SetMem(dst, n, val) XnuSetMem((VOID *)(UINTN)(dst), (UINTN)(n), (UINT8)(val))
 
+// a file from \EFI\BOOT\firmware kept in memory for the kernel
+#define FIRMWARE_MAX_FILES 16
+#define FIRMWARE_MAX_BYTES (64ULL << 20)
+typedef struct FirmwareFile {
+  // the memory-map property name, Firmware-<file name>
+  CHAR8 name[32];
+  EFI_PHYSICAL_ADDRESS phys;
+  UINT64 size;
+  UINT64 alloc_size;
+} FirmwareFile;
+
 typedef struct AppContext {
   EFI_HANDLE image_handle;
   EFI_SYSTEM_TABLE *st;
@@ -101,6 +112,8 @@ typedef struct AppContext {
   // page-rounded RAMDisk retained through ExitBootServices
   EFI_PHYSICAL_ADDRESS ramdisk_phys;
   UINT64 ramdisk_size;
+  FirmwareFile firmware[FIRMWARE_MAX_FILES];
+  UINTN firmware_count;
 #if defined(__aarch64__)
   // release XNU expects the trust-cache EXTRADATA range below the KC
   EFI_PHYSICAL_ADDRESS trustcache_phys;
