@@ -935,33 +935,6 @@ static BOOLEAN read_hfs_uuid_from_blockio(XnuBlockIoProtocol *bio, CHAR8 uuid_st
   return TRUE;
 }
 
-static BOOLEAN find_hfs_boot_uuid(AppContext *ctx, CHAR8 uuid_str[37]) {
-  static EFI_GUID block_io_guid =
-      { 0x964e5b21, 0x6459, 0x11d2, { 0x8e,0x39,0x00,0xa0,0xc9,0x69,0x72,0x3b } };
-  EFI_HANDLE *handles = NULL;
-  UINTN count = 0;
-  EFI_STATUS status;
-
-  status = uefi_call_wrapper(ctx->bs->LocateHandleBuffer, 5,
-                             ByProtocol, &block_io_guid, NULL, &count, &handles);
-  if (EFI_ERROR(status))
-    return FALSE;
-
-  for (UINTN i = 0; i < count; i++) {
-    XnuBlockIoProtocol *bio = NULL;
-    if (EFI_ERROR(uefi_call_wrapper(ctx->bs->HandleProtocol, 3,
-                                    handles[i], &block_io_guid, (VOID **)&bio)))
-      continue;
-    if (read_hfs_uuid_from_blockio(bio, uuid_str)) {
-      uefi_call_wrapper(ctx->bs->FreePool, 1, handles);
-      return TRUE;
-    }
-  }
-
-  uefi_call_wrapper(ctx->bs->FreePool, 1, handles);
-  return FALSE;
-}
-
 static BOOLEAN read_ext4_uuid_from_blockio(XnuBlockIoProtocol *bio, CHAR8 uuid_str[37]) {
   static const UINT8 linux_fs_guid[16] = {
     0xAF,0x3D,0xC6,0x0F,0x83,0x84,0x72,0x47,
@@ -1102,39 +1075,20 @@ static BOOLEAN read_apfs_uuid_from_blockio(XnuBlockIoProtocol *bio, CHAR8 uuid_s
   return FALSE;
 }
 
-static BOOLEAN find_apfs_boot_uuid(AppContext *ctx, CHAR8 uuid_str[37]) {
-  static EFI_GUID block_io_guid =
-      { 0x964e5b21, 0x6459, 0x11d2, { 0x8e,0x39,0x00,0xa0,0xc9,0x69,0x72,0x3b } };
-  EFI_HANDLE *handles = NULL;
-  UINTN count = 0;
-
-  if (EFI_ERROR(uefi_call_wrapper(ctx->bs->LocateHandleBuffer, 5,
-                                  ByProtocol, &block_io_guid, NULL, &count, &handles)))
-    return FALSE;
-
-  // the disk we booted from first, as the ext4 scan does
-  for (UINTN pass = 0; pass < 2; pass++) {
-    for (UINTN i = 0; i < count; i++) {
-      XnuBlockIoProtocol *bio = NULL;
-      BOOLEAN on_boot_disk = dp_is_boot_disk(ctx, handles[i]);
-
-      if ((pass == 0) != (on_boot_disk != FALSE))
-        continue;
-      if (EFI_ERROR(uefi_call_wrapper(ctx->bs->HandleProtocol, 3,
-                                      handles[i], &block_io_guid, (VOID **)&bio)))
-        continue;
-      if (read_apfs_uuid_from_blockio(bio, uuid_str)) {
-        uefi_call_wrapper(ctx->bs->FreePool, 1, handles);
-        return TRUE;
-      }
-    }
+static BOOLEAN uuid_str_is_zero(const CHAR8 *uuid_str) {
+  for (UINTN i = 0; uuid_str[i]; i++) {
+    if (uuid_str[i] != '0' && uuid_str[i] != '-')
+      return FALSE;
   }
-
-  uefi_call_wrapper(ctx->bs->FreePool, 1, handles);
-  return FALSE;
+  return TRUE;
 }
 
-static BOOLEAN find_ext4_boot_uuid(AppContext *ctx, CHAR8 uuid_str[37]) {
+typedef BOOLEAN (*BlockIoUuidReader)(XnuBlockIoProtocol *bio, CHAR8 uuid_str[37]);
+
+// one volume UUID from the disk the loader came from (boot_disk) or from every other disk
+// an all-zero UUID (HFS+ with empty finder info) names nothing, keep looking
+static BOOLEAN find_volume_uuid(AppContext *ctx, BlockIoUuidReader read_uuid,
+                                BOOLEAN boot_disk, CHAR8 uuid_str[37]) {
   static EFI_GUID block_io_guid =
       { 0x964e5b21, 0x6459, 0x11d2, { 0x8e,0x39,0x00,0xa0,0xc9,0x69,0x72,0x3b } };
   EFI_HANDLE *handles = NULL;
@@ -1144,24 +1098,24 @@ static BOOLEAN find_ext4_boot_uuid(AppContext *ctx, CHAR8 uuid_str[37]) {
                                   ByProtocol, &block_io_guid, NULL, &count, &handles)))
     return FALSE;
 
-  for (UINTN pass = 0; pass < 2; pass++) {
-    for (UINTN i = 0; i < count; i++) {
-      XnuBlockIoProtocol *bio = NULL;
-      BOOLEAN on_boot_disk = dp_is_boot_disk(ctx, handles[i]);
+  for (UINTN i = 0; i < count; i++) {
+    XnuBlockIoProtocol *bio = NULL;
 
-      if (pass == 0 && !on_boot_disk) continue;
-      if (pass == 1 && on_boot_disk) continue;   // already tried
-
-      if (EFI_ERROR(uefi_call_wrapper(ctx->bs->HandleProtocol, 3,
-                                      handles[i], &block_io_guid, (VOID **)&bio)))
-        continue;
-      if (read_ext4_uuid_from_blockio(bio, uuid_str)) {
-        log_info(L"DT: ext4 root found on %a disk\r\n",
-                 pass == 0 ? "boot" : "non-boot (fallback)");
-        uefi_call_wrapper(ctx->bs->FreePool, 1, handles);
-        return TRUE;
-      }
+    if (dp_is_boot_disk(ctx, handles[i]) != boot_disk)
+      continue;
+    if (EFI_ERROR(uefi_call_wrapper(ctx->bs->HandleProtocol, 3,
+                                    handles[i], &block_io_guid, (VOID **)&bio)))
+      continue;
+    if (!read_uuid(bio, uuid_str))
+      continue;
+    if (uuid_str_is_zero(uuid_str)) {
+      log_info(L"DT: skipping zero volume UUID\r\n");
+      continue;
     }
+    log_info(L"DT: volume UUID %a found on %a disk\r\n", uuid_str,
+             boot_disk ? "boot" : "non-boot (fallback)");
+    uefi_call_wrapper(ctx->bs->FreePool, 1, handles);
+    return TRUE;
   }
 
   uefi_call_wrapper(ctx->bs->FreePool, 1, handles);
@@ -1186,7 +1140,7 @@ static BOOLEAN dp_get_partition_uuid(AppContext *ctx, CHAR8 uuid_str[37]) {
       UINT8 sig_type = hd[41];
       if (sig_type == 2) { // GPT GUID at hd[24..39]
         fmt_guid_uuid(hd + 24, uuid_str);
-        return TRUE;
+        return !uuid_str_is_zero(uuid_str);
       }
     }
     n = (EFI_DEVICE_PATH *)((UINT8 *)n + nlen);
@@ -1292,25 +1246,31 @@ EFI_STATUS dt_build(
     BOOLEAN got_apfs_uuid = FALSE;
     BOOLEAN got_boot_volume_uuid = FALSE;
 
-    if (!got_uuid) {
-      got_hfs_uuid = find_hfs_boot_uuid(ctx, uuid_str);
-    }
+    // HFS, then ext4, then APFS, all on the disk the loader came from before any other disk:
+    // an internal disk's volume must not shadow the root on a USB stick (issue 256)
+    for (UINTN pass = 0; pass < 2 && !got_uuid && !got_hfs_uuid && !got_ext4_uuid &&
+                         !got_apfs_uuid; pass++) {
+      BOOLEAN boot_disk = pass == 0;
 
-    // no HFS volume: try ext4, whose driver publishes boot-uuid-media like AppleFileSystemDriver
-    // without a firmware disk (Linux-image entry) ext4-uuid names it, an MBR partition has no GPT UUID
-    if (!got_uuid && !got_hfs_uuid) {
-      got_ext4_uuid = boot_arg_get_uuid(boot_args, "ext4-uuid", uuid_str) ||
-                      find_ext4_boot_uuid(ctx, uuid_str);
-    }
+      got_hfs_uuid = find_volume_uuid(ctx, read_hfs_uuid_from_blockio, boot_disk, uuid_str);
 
-    // then an APFS container, whose driver publishes boot-uuid-media matching nx_uuid from block zero
-    // no firmware disk (Linux-image entry): the container UUID may come from boot-args as if read from block zero
-    if (!got_uuid && !got_hfs_uuid && !got_ext4_uuid) {
-      got_apfs_uuid = boot_arg_get_uuid(boot_args, "apfs-container-uuid", uuid_str);
-      // IOUUIDMatching compares exactly and APFS media publish their uuids in upper case
-      for (UINTN _c = 0; got_apfs_uuid && _c < 36; _c++)
-        if (uuid_str[_c] >= 'a' && uuid_str[_c] <= 'f') uuid_str[_c] -= 'a' - 'A';
-      got_apfs_uuid = got_apfs_uuid || find_apfs_boot_uuid(ctx, uuid_str);
+      // no HFS volume: try ext4, whose driver publishes boot-uuid-media like AppleFileSystemDriver
+      // without a firmware disk (Linux-image entry) ext4-uuid names it, an MBR partition has no GPT UUID
+      if (!got_hfs_uuid) {
+        got_ext4_uuid = (boot_disk && boot_arg_get_uuid(boot_args, "ext4-uuid", uuid_str)) ||
+                        find_volume_uuid(ctx, read_ext4_uuid_from_blockio, boot_disk, uuid_str);
+      }
+
+      // then an APFS container, whose driver publishes boot-uuid-media matching nx_uuid from block zero
+      // no firmware disk (Linux-image entry): the container UUID may come from boot-args as if read from block zero
+      if (!got_hfs_uuid && !got_ext4_uuid) {
+        got_apfs_uuid = boot_disk && boot_arg_get_uuid(boot_args, "apfs-container-uuid", uuid_str);
+        // IOUUIDMatching compares exactly and APFS media publish their uuids in upper case
+        for (UINTN _c = 0; got_apfs_uuid && _c < 36; _c++)
+          if (uuid_str[_c] >= 'a' && uuid_str[_c] <= 'f') uuid_str[_c] -= 'a' - 'A';
+        got_apfs_uuid = got_apfs_uuid ||
+                        find_volume_uuid(ctx, read_apfs_uuid_from_blockio, boot_disk, uuid_str);
+      }
     }
 
     if (!got_uuid && !got_hfs_uuid && !got_ext4_uuid && !got_apfs_uuid) {
