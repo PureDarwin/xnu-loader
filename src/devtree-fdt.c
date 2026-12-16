@@ -437,9 +437,10 @@ EFI_STATUS dt_import_fdt(AppContext *ctx, DeviceTreeNode *root, DeviceTreeNode *
       } else if (up->skip || (depth == 1 && str_eq(name, "chosen"))) {
         // /chosen is the loader's own, only stdout-path comes over
         lv->skip = TRUE;
-      } else if (depth == 1 && idle_holder && str_eq(name, "cpus")) {
+      } else if (depth == 1 && idle_holder && (str_eq(name, "cpus") || str_eq(name, "psci"))) {
+        // the loader writes /cpus and /psci itself, the power domains and idle states move to its /psci
         lv->node = idle_holder;
-        lv->cpus_shell = TRUE;
+        lv->cpus_shell = str_eq(name, "cpus");
       } else if (up->cpus_shell && !str_eq(name, "idle-states") && !str_eq(name, "domain-idle-states")) {
         // the loader writes the cpu nodes itself
         lv->skip = TRUE;
