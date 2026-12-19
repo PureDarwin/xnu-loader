@@ -81,6 +81,7 @@ set(SOURCES
   src/logo.c
   src/panic.c
   src/console.c
+  src/fbcon.c
   src/devtree.c
   src/fdt_board.c
   src/devtree-fdt.c
@@ -90,6 +91,7 @@ set(SOURCES
   src/macho.c
   src/serial.c
   src/inflate.c
+  src/font_ttyp0.c
 )
 
 add_library(loader_objs OBJECT ${SOURCES})

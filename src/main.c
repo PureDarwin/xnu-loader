@@ -1251,6 +1251,9 @@ static EFI_STATUS prepare_handoff(BootRun *b) {
 static EFI_STATUS leave_firmware(BootRun *b) {
   EFI_STATUS status;
 
+  // the kernel owns the framebuffer from here, the log above is already drawn
+  console_fb_stop();
+
   // no logging after this point
   status = exit_boot_services_retry(&b->ctx, b->image, &b->boot_state);
   if (EFI_ERROR(status)) {
@@ -1472,6 +1475,7 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st) {
   (void)uefi_call_wrapper(st->BootServices->SetWatchdogTimer, 4, 0, 0, 0, NULL);
 #endif
   read_boot_args(b);
+  console_fb_init(&b->ctx);
   log_platform(b);
   status = read_kernel(b);
   if (EFI_ERROR(status))
