@@ -11,6 +11,8 @@ VOID fbcon_set(UINT64 base, UINT32 pitch, UINT32 width, UINT32 height);
 VOID fbcon_putc(CHAR8 c);
 VOID fbcon_puts16(CONST CHAR16 *s);
 BOOLEAN fbcon_active(VOID);
+// TRUE on a framebuffer from fbcon_set, serial output is drawn too and the log path skips fbcon
+BOOLEAN fbcon_mirrors_serial(VOID);
 // Stop drawing, the framebuffer belongs to the kernel from here on.
 VOID fbcon_stop(VOID);
 // Describe the current framebuffer for the log.

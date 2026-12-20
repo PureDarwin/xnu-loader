@@ -18,6 +18,8 @@ static UINT64 fb_base;
 static UINT32 fb_pitch, fb_w, fb_h, scale, cols, rows, col, row;
 static UINT32 fg, bg;
 static BOOLEAN active;
+// a raw framebuffer from board code: no firmware console, so the serial log is drawn here
+static BOOLEAN mirror;
 // Glyph index of every cell, 0 is a space. Lets a scroll skip unchanged cells.
 static UINT8 text[MAX_ROWS][MAX_COLS];
 
@@ -42,7 +44,8 @@ static VOID setup(UINT64 base, UINT32 pitch, UINT32 width, UINT32 height) {
   fb_pitch = pitch;
   fb_w = width;
   fb_h = height;
-  scale = width >= 2000 ? 2 : 1;
+  // a phone panel is 1080 wide and over 2000 tall, single size glyphs are about 1 mm there
+  scale = width >= 2000 || height >= 2000 ? 2 : 1;
   cols = width / (8 * scale);
   rows = height / (16 * scale);
   if (cols > MAX_COLS)
@@ -71,6 +74,7 @@ static UINT32 mask_level(UINT32 mask, UINT32 level) {
 static BOOLEAN attach(EFI_GRAPHICS_OUTPUT_PROTOCOL *g) {
   gop = NULL;
   active = FALSE;
+  mirror = FALSE;
   if (!g->Mode || !g->Mode->Info || !g->Mode->FrameBufferBase)
     return FALSE;
 
@@ -118,6 +122,7 @@ VOID fbcon_set(UINT64 base, UINT32 pitch, UINT32 width, UINT32 height) {
   fg = 0xffffffffU;
   bg = 0xff000000U;
   setup(base, pitch, width, height);
+  mirror = active;
 }
 
 static VOID draw_cell(UINT32 cx, UINT32 cy, UINT8 glyph) {
@@ -209,6 +214,10 @@ VOID fbcon_puts16(CONST CHAR16 *s) {
 
 BOOLEAN fbcon_active(VOID) {
   return active;
+}
+
+BOOLEAN fbcon_mirrors_serial(VOID) {
+  return active && mirror;
 }
 
 VOID fbcon_stop(VOID) {

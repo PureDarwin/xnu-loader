@@ -30,7 +30,9 @@ static VOID log_emit(CONST CHAR16 *fmt, va_list args) {
   if (!log_screen_off && g_conout && ST != NULL && ST->ConOut != NULL)
     uefi_call_wrapper(ST->ConOut->OutputString, 2, ST->ConOut, buf);
 
-  fbcon_puts16(buf);
+  // with a mirrored board framebuffer the line reaches the screen through the serial path
+  if (!fbcon_mirrors_serial())
+    fbcon_puts16(buf);
 #if !defined(__aarch64__) && !defined(__riscv)
   serial_put16(buf);
 #endif

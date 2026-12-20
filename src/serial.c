@@ -1,5 +1,6 @@
 #include "serial.h"
 #include "platform.h"
+#include "fbcon.h"
 #include "ramlog.h"
 
 static BOOLEAN serial_ready = FALSE;
@@ -307,6 +308,9 @@ VOID serial_puts8(CONST CHAR8 *s) {
   for (CONST CHAR8 *p = s; *p; ++p)
     ramlog_putc(*p);
 #endif
+  if (fbcon_mirrors_serial())
+    for (CONST CHAR8 *p = s; *p; ++p)
+      fbcon_putc(*p);
   if (!serial_ready)
     return;
   // debug strings end lines with a bare \n, terminals need the \r too
@@ -322,6 +326,9 @@ VOID serial_put16(CONST CHAR16 *s) {
   for (CONST CHAR16 *p = s; *p; ++p)
     ramlog_putc((*p > 0x7F) ? (CHAR8)'?' : (CHAR8)*p);
 #endif
+  if (fbcon_mirrors_serial())
+    for (CONST CHAR16 *p = s; *p; ++p)
+      fbcon_putc((*p > 0x7F) ? (CHAR8)'?' : (CHAR8)*p);
   if (!serial_ready)
     return;
   // log format strings already carry \r\n, so bytes pass straight through with non-ASCII as '?'

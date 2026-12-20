@@ -17,6 +17,8 @@
 , noWfi ? false
 # a coloured bar per boot step in the device tree's simple-framebuffer, for boards with no reachable UART
 , stageBars ? false
+# draw the loader log on the device tree's simple-framebuffer, for boards whose uart is out of reach
+, fbcon ? false
 # the Image header's text_offset, 0x80000 for loaders such as qualcomm's ABL that refuse 0
 , textOffset ? null
   # the watchdog bark's GIC INTID, for xnu to take as a panic (/arm-io/wdt "interrupts")
@@ -53,7 +55,7 @@ stdenv.mkDerivation {
     defines="-DEFI_FUNCTION_WRAPPER -DCONFIG_aarch64 -DCONFIG_LOADER_aarch64 -DXNU_LOADER_PLATFORM_${lib.toUpper platform} -DLEGACY_BIOS"
     defines="$defines ${lib.optionalString kernel4k "-DXNU_LOADER_KERNEL_4K"} ${lib.optionalString (markUart != null) "-DXNU_LOADER_MARK_UART=${markUart}"}"
     defines="$defines ${lib.optionalString (ramlog != null) "-DXNU_LOADER_RAMLOG=${ramlog}ULL"} ${lib.optionalString (hangWdt != null) "-DXNU_LOADER_HANG_WDT=${hangWdt}ULL"} ${lib.optionalString (resetAt != null) "-DXNU_LOADER_RESET_AT=mark_${resetAt}"}"
-    defines="$defines ${lib.optionalString noWfi "-DXNU_LOADER_NO_WFI"} ${lib.optionalString (hangWdtBark != null) "-DXNU_LOADER_HANG_WDT_BARK=${hangWdtBark}"} ${lib.optionalString noFdtImport "-DXNU_LOADER_NO_FDT_IMPORT"} ${lib.optionalString stageBars "-DXNU_LOADER_FB_STAGE_BARS"} ${lib.optionalString (textOffset != null) "-DXNU_LOADER_TEXT_OFFSET=${textOffset}"}"
+    defines="$defines ${lib.optionalString noWfi "-DXNU_LOADER_NO_WFI"} ${lib.optionalString (hangWdtBark != null) "-DXNU_LOADER_HANG_WDT_BARK=${hangWdtBark}"} ${lib.optionalString noFdtImport "-DXNU_LOADER_NO_FDT_IMPORT"} ${lib.optionalString stageBars "-DXNU_LOADER_FB_STAGE_BARS"} ${lib.optionalString fbcon "-DXNU_LOADER_FBCON"} ${lib.optionalString (textOffset != null) "-DXNU_LOADER_TEXT_OFFSET=${textOffset}"}"
     defines="$defines ${lib.optionalString (hangWdtKind == "tegra") "-DXNU_LOADER_HANG_WDT_TEGRA -DXNU_LOADER_HANG_WDT_SECONDS=${toString hangWdtSeconds}U"} ${lib.optionalString (hangWdtRcm != null) "-DXNU_LOADER_HANG_WDT_RCM=${hangWdtRcm}ULL"} ${lib.optionalString hangWdtRcmSip "-DXNU_LOADER_HANG_WDT_RCM_SIP"}"
 
     objects=""

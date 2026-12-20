@@ -3,6 +3,7 @@
 #include "efi_emulation.h"
 #include "serial.h"
 #include "platform.h"
+#include "fbcon.h"
 #include "ramlog.h"
 
 #define FDT_MAGIC 0xd00dfeedU
@@ -24,12 +25,17 @@ static struct range ram[16], reserved[MAX_RESERVED], released[4], nomap[MAX_RESE
 static UINT32 nram, nreserved, nreleased, nnomap;
 static UINT64 fdt_initrd_start, fdt_initrd_end;
 
-// simple-framebuffer node from u-boot, committed at the node end
+// simple-framebuffer node from u-boot, committed at the node end. Mainline phone trees put it
+// under /chosen and name its memory with memory-region instead of reg
 static struct {
   BOOLEAN compat, disabled, argb;
   UINT64 base;
-  UINT32 width, height, stride;
+  UINT32 width, height, stride, region;
 } sfb;
+// a committed framebuffer whose base is a reserved-memory phandle, looked up after the walk
+static UINT32 sfb_region;
+static struct { UINT32 phandle; UINT64 base; } resmem_phandles[16];
+static UINT32 nresmem_phandles;
 
 extern CONST CHAR8 embedded_initrd_start[], embedded_initrd_end[];
 extern UINT8 __kernel_start, __kernel_end;
@@ -149,17 +155,19 @@ static BOOLEAN compat_has(CONST CHAR8 *v, UINT32 len, CONST CHAR8 *want) {
 }
 
 static void commit_simplefb(void) {
-  if (sfb.compat && !sfb.disabled && sfb.argb && sfb.base && sfb.width &&
+  if (sfb.compat && !sfb.disabled && sfb.argb && (sfb.base || sfb.region) && sfb.width &&
       sfb.height && sfb.stride >= sfb.width * 4) {
     EfiEmuFramebuffer *fb = &boot_info.framebuffer;
     fb->base = sfb.base;
+    sfb_region = sfb.base ? 0 : sfb.region;
     fb->width = sfb.width;
     fb->height = sfb.height;
     fb->pixels_per_scanline = sfb.stride / 4;
     fb->bits_per_pixel = 32;
     fb->red_position = 16;
     fb->blue_position = 0;
-    fb->valid = 1;
+    // valid once the memory-region is found
+    fb->valid = sfb.base != 0;
   }
   UINT8 *z = (UINT8 *)&sfb;
   for (UINTN i = 0; i < sizeof(sfb); ++i)
@@ -232,7 +240,7 @@ static void parse_fdt(UINT64 fdt) {
   UINT32 addr_cells = 2, size_cells = 1, rsv_addr = 2, rsv_size = 1;
   UINT32 depth = 0;
   CONST UINT8 *resmem_reg = NULL;
-  UINT32 resmem_reg_len = 0;
+  UINT32 resmem_reg_len = 0, resmem_phandle = 0;
   BOOLEAN resmem_nomap = FALSE;
   // what the node at depth 1 is
   enum { N_OTHER, N_MEMORY, N_CHOSEN, N_PSCI, N_RESMEM } kind = N_OTHER;
@@ -272,9 +280,16 @@ static void parse_fdt(UINT64 fdt) {
           if (resmem_nomap)
             add_nomap(b, sz);
         }
+        if (resmem_phandle && nresmem_phandles < 16 && resmem_reg_len >= 4 * rsv_addr) {
+          resmem_phandles[nresmem_phandles].phandle = resmem_phandle;
+          resmem_phandles[nresmem_phandles++].base = cells(resmem_reg, rsv_addr);
+        }
       }
+      if (depth == 3 && kind == N_CHOSEN)
+        commit_simplefb();
       if (depth == 3) {
         resmem_reg = NULL;
+        resmem_phandle = 0;
         resmem_nomap = FALSE;
       }
       if (depth == 2) {
@@ -316,7 +331,7 @@ static void parse_fdt(UINT64 fdt) {
             released[nreleased++].size = cells(v + o + 4 * addr_cells, size_cells);
           }
         }
-      } else if (depth == 2 && kind == N_OTHER) {
+      } else if ((depth == 2 && kind == N_OTHER) || (depth == 3 && kind == N_CHOSEN)) {
         if (str_eq(pname, "compatible"))
           sfb.compat = compat_has((CONST CHAR8 *)v, len, "simple-framebuffer");
         else if (str_eq(pname, "status"))
@@ -325,6 +340,8 @@ static void parse_fdt(UINT64 fdt) {
           sfb.argb = str_eq((CONST CHAR8 *)v, "a8r8g8b8") || str_eq((CONST CHAR8 *)v, "x8r8g8b8");
         else if (str_eq(pname, "reg") && len >= 4 * addr_cells)
           sfb.base = cells(v, addr_cells);
+        else if (str_eq(pname, "memory-region") && len >= 4)
+          sfb.region = be32(v);
         else if (str_eq(pname, "width"))
           sfb.width = be32(v);
         else if (str_eq(pname, "height"))
@@ -344,6 +361,8 @@ static void parse_fdt(UINT64 fdt) {
         resmem_reg_len = len;
       } else if (depth == 3 && kind == N_RESMEM && str_eq(pname, "no-map")) {
         resmem_nomap = TRUE;
+      } else if (depth == 3 && kind == N_RESMEM && str_eq(pname, "phandle") && len == 4) {
+        resmem_phandle = be32(v);
       }
     } else if (tok == FDT_NOP) {
       continue;
@@ -351,6 +370,13 @@ static void parse_fdt(UINT64 fdt) {
       break;
     }
   }
+
+  // reserved-memory may come before or after the framebuffer node
+  for (UINT32 i = 0; sfb_region && i < nresmem_phandles; ++i)
+    if (resmem_phandles[i].phandle == sfb_region) {
+      boot_info.framebuffer.base = resmem_phandles[i].base;
+      boot_info.framebuffer.valid = 1;
+    }
 
 #if defined(XNU_LOADER_RAMLOG)
   // the log must outlive the loader: nothing after it may take those pages
@@ -517,6 +543,13 @@ void kernel_arm64_main(UINT64 fdt) {
       __asm__ volatile(XNU_LOADER_WAIT);
   }
   parse_fdt(fdt);
+#if defined(XNU_LOADER_FBCON)
+  if (boot_info.framebuffer.valid) {
+    EfiEmuFramebuffer *fb = &boot_info.framebuffer;
+    fbcon_set(fb->base, fb->pixels_per_scanline * 4, fb->width, fb->height);
+    serial_puts8((CONST CHAR8 *)"xnu-loader kernel: log on the simple-framebuffer\n");
+  }
+#endif
   stage_bar(1, 0xffffffff);
   serial_puts8((CONST CHAR8 *)"xnu-loader kernel: device tree parsed, enabling the MMU\n");
   MARK('F');
