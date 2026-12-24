@@ -1016,7 +1016,7 @@ static BOOLEAN read_ext4_uuid_from_blockio(XnuBlockIoProtocol *bio, CHAR8 uuid_s
   UINT8 *sb;
   UINT64 entries_lba;
   UINT32 entry_size, entry_count, media_id, block_size;
-  UINT64 part_lba = 0;
+  UINT64 found_lba = 0;
 
   if (!bio || !bio->MediaInfo)
     return FALSE;
@@ -1037,31 +1037,44 @@ static BOOLEAN read_ext4_uuid_from_blockio(XnuBlockIoProtocol *bio, CHAR8 uuid_s
   if (entry_size < 128 || entry_size > 512 || entry_count == 0)
     return FALSE;
 
+  // a disk shared with Linux has other partitions of this type: the ext4 volume with a label of ours, the images' or
+  // the installer's, else the first ext4
   for (UINT32 idx = 0; idx < entry_count && idx < 128; idx++) {
     UINT64 lba = entries_lba + ((UINT64)idx * entry_size) / block_size;
     UINTN off = (UINTN)(((UINT64)idx * entry_size) % block_size);
+    BOOLEAN labelled;
+    UINT64 part_lba;
+
     if (EFI_ERROR(uefi_call_wrapper(bio->ReadBlocks, 5,
                                     bio, media_id, lba, block_size, block)))
-      return FALSE;
+      break;
     if (!guid_eq_raw(block + off, linux_fs_guid))
       continue;
     part_lba = rd64le(block + off + 32);
-    break;
+    if (part_lba == 0)
+      continue;
+
+    // superblock at partition byte 1024
+    if (EFI_ERROR(uefi_call_wrapper(bio->ReadBlocks, 5,
+                                    bio, media_id, part_lba + 1024 / block_size, block_size, block)))
+      continue;
+    sb = block + 1024 % block_size;
+    if ((UINT16)(sb[0x38] | ((UINT16)sb[0x39] << 8)) != 0xEF53)
+      continue;
+
+    labelled = CompareMem(sb + 0x78, "darwin-ext4", 12) == 0 ||
+               CompareMem(sb + 0x78, "PureDarwin", 11) == 0;
+    if (found_lba && !labelled)
+      continue;
+    fmt_uuid_bytes(sb + 0x68, uuid_str);
+    found_lba = part_lba;
+    if (labelled)
+      break;
   }
 
-  if (part_lba == 0)
+  if (found_lba == 0)
     return FALSE;
-
-  // superblock at partition byte 1024
-  if (EFI_ERROR(uefi_call_wrapper(bio->ReadBlocks, 5,
-                                  bio, media_id, part_lba + 1024 / block_size, block_size, block)))
-    return FALSE;
-  sb = block + 1024 % block_size;
-  if ((UINT16)(sb[0x38] | ((UINT16)sb[0x39] << 8)) != 0xEF53)
-    return FALSE;
-
-  fmt_uuid_bytes(sb + 0x68, uuid_str);
-  log_info(L"DT: found ext4 boot UUID %a at GPT LBA %lu\r\n", uuid_str, part_lba);
+  log_info(L"DT: found ext4 boot UUID %a at GPT LBA %lu\r\n", uuid_str, found_lba);
   return TRUE;
 }
 
