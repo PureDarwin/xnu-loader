@@ -589,18 +589,90 @@ static UINT64 rdtsc64_raw(void) {
 #error "devtree.c: unsupported architecture"
 #endif
 
-static UINT64 estimate_tsc_frequency(AppContext *ctx, UINT64 *initial_tsc) {
+// counter ticks per second over one firmware wait
+static UINT64 counter_hz_from_stall(AppContext *ctx) {
   const UINTN usec = 20000;
   UINT64 start = rdtsc64_raw();
   uefi_call_wrapper(ctx->bs->Stall, 1, usec);
   UINT64 end = rdtsc64_raw();
 
-  if (initial_tsc)
-    *initial_tsc = start;
-  if (end <= start)
+  return end > start ? ((end - start) * 1000000ULL) / usec : 0;
+}
+
+#if defined(PD_ARCH_X86)
+#define PM_TIMER_HZ     3579545ULL  // fixed by the ACPI specification
+#define PM_TIMER_MASK   0xFFFFFFU   // 24 bits are always there, 32 only with TMR_VAL_EXT
+#define FADT_PM_TMR_BLK 76
+#define FADT_PM_TMR_LEN 91
+#define FADT_MIN_LEN    116
+
+static UINT32 pm_timer_read(UINT16 port) {
+  UINT32 v;
+  __asm__ volatile ("inl %1, %0" : "=a"(v) : "Nd"(port));
+  return v & PM_TIMER_MASK;
+}
+
+// the tightest of a few reads, so an SMI or a VM exit in between does not shift the pair
+static UINT32 pm_timer_sample(UINT16 port, UINT64 *tsc) {
+  UINT64 best = ~0ULL;
+  UINT32 tick = 0;
+  for (UINTN i = 0; i < 16; i++) {
+    UINT64 before = rdtsc64_raw();
+    UINT32 v = pm_timer_read(port);
+    UINT64 width = rdtsc64_raw() - before;
+    if (width < best) {
+      best = width;
+      tick = v;
+      *tsc = before + width / 2;
+    }
+  }
+  return tick;
+}
+
+// the TSC against the ACPI power management timer over 50 ms, 0 without a working timer
+static UINT64 tsc_hz_from_pm_timer(AppContext *ctx) {
+  UINT64 fadt = acpi_find_table(ctx, "FACP");
+  if (!fadt || *(UINT32 *)(UINTN)(fadt + 4) < FADT_MIN_LEN)
+    return 0;
+  const UINT8 *t = (const UINT8 *)(UINTN)fadt;
+  UINT32 port = (UINT32)t[FADT_PM_TMR_BLK] | (UINT32)t[FADT_PM_TMR_BLK + 1] << 8 |
+                (UINT32)t[FADT_PM_TMR_BLK + 2] << 16 | (UINT32)t[FADT_PM_TMR_BLK + 3] << 24;
+  if (port == 0 || port > 0xFFFC || t[FADT_PM_TMR_LEN] != 4)
     return 0;
 
-  return ((end - start) * 1000000ULL) / usec;
+  UINT64 start = 0, end = 0;
+  UINT32 first = pm_timer_sample((UINT16)port, &start);
+  UINT32 ticks = 0;
+  // bounded, a dead timer never advances
+  for (UINTN i = 0; i < 1000000 && ticks < PM_TIMER_HZ / 20; i++)
+    ticks = (pm_timer_read((UINT16)port) - first) & PM_TIMER_MASK;
+  if (ticks < PM_TIMER_HZ / 20)
+    return 0;
+  ticks = (pm_timer_sample((UINT16)port, &end) - first) & PM_TIMER_MASK;
+  return ticks && end > start ? (end - start) * PM_TIMER_HZ / ticks : 0;
+}
+#endif
+
+static UINT64 estimate_tsc_frequency(AppContext *ctx, UINT64 *initial_tsc) {
+  if (initial_tsc)
+    *initial_tsc = rdtsc64_raw();
+
+  UINT64 hz = counter_hz_from_stall(ctx);
+#if defined(PD_ARCH_X86)
+  // a timer far off the firmware's own wait is broken
+  UINT64 pm = tsc_hz_from_pm_timer(ctx);
+  if (pm && (!hz || (pm > hz - hz / 10 && pm < hz + hz / 10))) {
+    log_info(L"TSC: %lu Hz by the ACPI timer, %lu Hz by the firmware's wait\r\n", pm, hz);
+    return pm;
+  }
+#endif
+  // a wait only ever runs long, so the lowest result is the closest one
+  for (UINTN i = 0; i < 2; i++) {
+    UINT64 again = counter_hz_from_stall(ctx);
+    if (again && (!hz || again < hz))
+      hz = again;
+  }
+  return hz;
 }
 
 // a 16-byte EFI GUID (LE Data1/2/3, BE Data4) as a UUID string, out37 holds at least 37 bytes
