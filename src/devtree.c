@@ -1800,8 +1800,20 @@ EFI_STATUS dt_build(
     UINT64 mpidr[32];
     UINT32 cap[32] = { 0 }, cap_min = 0, cap_max = 0;
     UINTN ncpu = acpi_cpu_mpidrs(ctx, mpidr, 32);
-    if (ncpu == 0)
+    if (ncpu == 0) {
       ncpu = fdt_cpu_mpidrs(ctx, mpidr, cap, 32);
+    } else {
+      // the MADT does not tell core types apart, a device tree beside it (board.dtb) does
+      UINT64 fdt_mpidr[32];
+      UINT32 fdt_cap[32] = { 0 };
+      UINTN nfdt = fdt_cpu_mpidrs(ctx, fdt_mpidr, fdt_cap, 32);
+      for (UINTN ci = 0; ci < ncpu; ci++) {
+        for (UINTN fi = 0; fi < nfdt; fi++) {
+          if ((mpidr[ci] & 0xff00ffffffULL) == (fdt_mpidr[fi] & 0xff00ffffffULL))
+            cap[ci] = fdt_cap[fi];
+        }
+      }
+    }
     for (UINTN ci = 0; ci < ncpu; ci++) {
       if (cap[ci] != 0 && (cap_min == 0 || cap[ci] < cap_min))
         cap_min = cap[ci];
@@ -1840,9 +1852,14 @@ EFI_STATUS dt_build(
       dt_prop_u64(ctx, cpu, "reg", mpidr[ci]);
       dt_prop_u32(ctx, cpu, "timebase-frequency", (UINT32)cntfrq);
       // mixed core types (capacity-dmips-mhz differs): "P" for the fastest, "E" for the rest, as Apple's
-      // device trees spell cluster-type. xnu then makes one cluster of each
-      if (cap_min != 0 && cap_min != cap_max && cap[ci] != 0)
+      // device trees spell cluster-type. xnu then makes one cluster of each. A cpu of unknown capacity is
+      // "E" too, an AMP xnu panics on one with no types
+      if (cap_min != 0 && cap_min != cap_max) {
+        if (cap[ci] == 0)
+          log_info(L"DT: cpu%lu (mpidr 0x%lx) has no capacity in the device tree, tagged E\r\n",
+                  (UINT64)ci, mpidr[ci]);
         dt_prop_str(ctx, cpu, "cluster-type", cap[ci] == cap_max ? "P" : "E");
+      }
       dt_add_child(ctx, cpus, cpu);
     }
     log_info(L"DT: published %lu cpu node(s)\r\n", (UINT64)ncpu);
