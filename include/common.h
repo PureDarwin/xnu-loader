@@ -15,8 +15,8 @@
 //#define VERBOSE_BOOT
 //#define KASLR_ENABLED
 
-// boot-info block layout (phys): [0x100000, ~0x3100000) kernel image incl. fileset KC, [XNU_BOOTINFO_BASE, +0x20000) boot-info
-// runtime VAs packed at [0x3200000, va_cursor) below it, ksize inflated so physfree = round_up(va_cursor)
+// x86 layout (phys): the kernel image from 0x100000, the runtime VAs packed at XNU_RT_VA_BASE, then the
+// boot-info block in the first free memory above both. ksize is inflated so physfree covers all of it
 extern EFI_PHYSICAL_ADDRESS g_xnu_bootinfo_base;
 #define XNU_BOOTINFO_BASE       g_xnu_bootinfo_base
 #if defined(__riscv)
