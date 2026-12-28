@@ -522,9 +522,11 @@ static VOID finish_boot_and_jump(VOID *unused) {
 }
 #endif
 
-// base of the boot-info block, common.h's XNU_BOOTINFO_BASE. arm64 puts it right after the
-// kernel image (place_bootinfo_after_kernel), x86 picks the first free 2MB-aligned slot above it
+#if !defined(__riscv)
+// base of the boot-info block, common.h's XNU_BOOTINFO_BASE. x86 finds free memory for it
+// (place_bootinfo_in_free_memory), arm64 puts it right after the kernel image (place_bootinfo_after_kernel)
 EFI_PHYSICAL_ADDRESS g_xnu_bootinfo_base;
+#endif
 
 #if defined(__aarch64__)
 // the kernel starts with MMU and caches off, so anything still dirty in the D-cache is invisible to it
@@ -549,27 +551,12 @@ static EFI_STATUS ReserveBootInfoGuard(AppContext *ctx,
                                        UINTN *guard_pages) {
   EFI_PHYSICAL_ADDRESS base = XNU_BOOTINFO_BASE;
   UINTN pages = (UINTN)((XNU_BOOTINFO_END - XNU_BOOTINFO_BASE) >> EFI_PAGE_SHIFT);
-  EFI_STATUS status = EFI_NOT_FOUND;
 
-#if defined(PD_ARCH_X86)
-  for (EFI_PHYSICAL_ADDRESS cand = base;
-       cand + ((UINT64)pages << EFI_PAGE_SHIFT) <= 0x3E000000ULL;
-       cand += 0x200000ULL) {
-    base = cand;
-    status = uefi_call_wrapper(ctx->bs->AllocatePages, 4,
-        AllocateAddress, EfiLoaderData, pages, &base);
-    if (!EFI_ERROR(status)) {
-      g_xnu_bootinfo_base = base;
-      break;
-    }
-  }
-#else
-  status = uefi_call_wrapper(ctx->bs->AllocatePages, 4,
+  EFI_STATUS status = uefi_call_wrapper(ctx->bs->AllocatePages, 4,
       AllocateAddress, EfiLoaderData, pages, &base);
-#endif
   if (EFI_ERROR(status)) {
     log_error(L"boot-info guard: AllocateAddress(0x%lx, %lu pages) failed: %r\r\n",
-              (UINT64)base, (UINT64)pages, status);
+              (UINT64)XNU_BOOTINFO_BASE, (UINT64)pages, status);
     return status;
   }
 
@@ -999,6 +986,88 @@ static EFI_STATUS lay_out_kernel(BootRun *b) {
   return EFI_SUCCESS;
 }
 
+#if defined(PD_ARCH_X86)
+#define BOOTINFO_STEP      0x200000ULL
+// XNU's early page tables end here, the block has to be inside them
+#define BOOTINFO_LIMIT     0x3E000000ULL
+// all memory below the block is lost to XNU, so a bigger runtime window than this does not push it up
+#define BOOTINFO_MAX_RT    0x4000000ULL
+// XNU takes its first page tables, about 2 MB, right behind the block without a look at the memory map
+#define BOOTINFO_BEHIND    0x400000ULL
+
+// whether [start, end) is all memory XNU may use, free now or once boot services are gone
+static BOOLEAN map_range_usable(const VOID *map, UINTN map_size, UINTN desc_size,
+                                UINT64 start, UINT64 end, BOOLEAN free_now) {
+  UINT64 found = 0;
+  for (UINTN off = 0; off + desc_size <= map_size; off += desc_size) {
+    const EFI_MEMORY_DESCRIPTOR *d = (const EFI_MEMORY_DESCRIPTOR *)((const UINT8 *)map + off);
+    if (d->Type != EfiConventionalMemory &&
+        (free_now || (d->Type != EfiLoaderCode && d->Type != EfiLoaderData &&
+                      d->Type != EfiBootServicesCode && d->Type != EfiBootServicesData)))
+      continue;
+    UINT64 from = d->PhysicalStart > start ? d->PhysicalStart : start;
+    UINT64 to = d->PhysicalStart + ((UINT64)d->NumberOfPages << EFI_PAGE_SHIFT);
+    if (to > end)
+      to = end;
+    if (from < to)
+      found += to - from;
+  }
+  return found == end - start;
+}
+
+// The lowest free memory above the kernel image and the runtime VAs. Firmware may keep any address
+// for itself, AMD boards have ACPI NVS at 0x4000000.
+static EFI_STATUS place_bootinfo_in_free_memory(BootRun *b, UINT64 kernel_end) {
+  EFI_BOOT_SERVICES *bs = b->ctx.bs;
+  EFI_MEMORY_DESCRIPTOR *map = NULL;
+  UINTN map_size = 0, key = 0, desc_size = 0;
+  UINT32 desc_ver = 0;
+
+  uefi_call_wrapper(bs->GetMemoryMap, 5, &map_size, map, &key, &desc_size, &desc_ver);
+  map_size += 8 * desc_size;
+  EFI_STATUS status = uefi_call_wrapper(bs->AllocatePool, 3, EfiLoaderData, map_size, (VOID **)&map);
+  if (EFI_ERROR(status))
+    return status;
+  status = uefi_call_wrapper(bs->GetMemoryMap, 5, &map_size, map, &key, &desc_size, &desc_ver);
+  if (EFI_ERROR(status)) {
+    uefi_call_wrapper(bs->FreePool, 1, map);
+    return status;
+  }
+
+  UINT64 runtime = 0;
+  for (UINTN off = 0; off + desc_size <= map_size; off += desc_size) {
+    EFI_MEMORY_DESCRIPTOR *d = (EFI_MEMORY_DESCRIPTOR *)((UINT8 *)map + off);
+    if (d->Attribute & EFI_MEMORY_RUNTIME)
+      runtime += (UINT64)d->NumberOfPages << EFI_PAGE_SHIFT;
+  }
+  // one step more, the map can still grow until ExitBootServices
+  UINT64 lowest = XNU_RT_VA_BASE + BOOTINFO_STEP;
+  if (runtime <= BOOTINFO_MAX_RT)
+    lowest += runtime;
+  if (lowest < kernel_end)
+    lowest = kernel_end;
+
+  UINT64 size = XNU_BOOTINFO_END - XNU_BOOTINFO_BASE;
+  UINT64 best = 0;
+  for (UINT64 at = (lowest + BOOTINFO_STEP - 1) & ~(BOOTINFO_STEP - 1);
+       best == 0 && at + size <= BOOTINFO_LIMIT; at += BOOTINFO_STEP) {
+    UINT64 behind = ((at + size + BOOTINFO_STEP - 1) & ~(BOOTINFO_STEP - 1)) + BOOTINFO_BEHIND;
+    if (map_range_usable(map, map_size, desc_size, at, at + size, TRUE) &&
+        map_range_usable(map, map_size, desc_size, at + size, behind, FALSE))
+      best = at;
+  }
+  uefi_call_wrapper(bs->FreePool, 1, map);
+
+  if (best == 0) {
+    log_error(L"boot-info: no free memory between 0x%lx and 0x%lx\r\n", lowest, BOOTINFO_LIMIT);
+    return EFI_OUT_OF_RESOURCES;
+  }
+  g_xnu_bootinfo_base = best;
+  log_info(L"boot-info: 0x%lx, runtime regions 0x%lx, kernel end 0x%lx\r\n", best, runtime, kernel_end);
+  return EFI_SUCCESS;
+}
+#endif
+
 // where the kernel lands, its slide, the boot-info block and the entry point
 static EFI_STATUS place_kernel(BootRun *b) {
   EFI_STATUS status;
@@ -1012,7 +1081,6 @@ static EFI_STATUS place_kernel(BootRun *b) {
 #endif
 
   // compute the vm range for phys_base before any allocation, as Apple: lo32(lowest_vmaddr) + kslide
-  UINT64 span = 0;
   {
     UINT64 lo = 0, hi = 0;
     status = macho_compute_vm_range_pub(&b->image_info, &lo, &hi);
@@ -1021,16 +1089,21 @@ static EFI_STATUS place_kernel(BootRun *b) {
       file_free(&b->ctx, &b->kernel);
       return status;
     }
-    span = hi - lo;
     b->ctx.phys_base = (UINT32)lo;  // physical is always unslid, kslide shifts VAs only
     log_info(L"phys_base=0x%lx kslide=0x%x span=0x%lx\r\n",
-             (UINT64)b->ctx.phys_base, b->ctx.kslide, span);
+             (UINT64)b->ctx.phys_base, b->ctx.kslide, hi - lo);
+#if defined(PD_ARCH_X86)
+    status = place_bootinfo_in_free_memory(b, X86_KERNEL_PHYS + b->ctx.kslide + (hi - lo));
+    if (EFI_ERROR(status)) {
+      file_free(&b->ctx, &b->kernel);
+      return status;
+    }
+#endif
   }
 
 #if !defined(__aarch64__)
-  // x86: reserve a 2MB-aligned boot-info block above the kernel before staging can land on it
+  // x86: reserve the boot-info block before staging can land on it
   // arm64 carves the block out of the staging region afterwards
-  g_xnu_bootinfo_base = (X86_KERNEL_PHYS + b->ctx.kslide + span + 0x1FFFFFULL) & ~0x1FFFFFULL;
   status = ReserveBootInfoGuard(&b->ctx, &b->bootinfo_guard_base, &b->bootinfo_guard_pages);
   if (EFI_ERROR(status)) {
     file_free(&b->ctx, &b->kernel);
