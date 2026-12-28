@@ -15,14 +15,10 @@
 //#define VERBOSE_BOOT
 //#define KASLR_ENABLED
 
-// boot-info block layout (phys): [0x100000, ~0x3100000) kernel image incl. fileset KC, [0x4000000, 0x4020000) boot-info
+// boot-info block layout (phys): [0x100000, ~0x3100000) kernel image incl. fileset KC, [XNU_BOOTINFO_BASE, +0x20000) boot-info
 // runtime VAs packed at [0x3200000, va_cursor) below it, ksize inflated so physfree = round_up(va_cursor)
-#if defined(__aarch64__) || defined(__riscv)
 extern EFI_PHYSICAL_ADDRESS g_xnu_bootinfo_base;
 #define XNU_BOOTINFO_BASE       g_xnu_bootinfo_base
-#else
-#define XNU_BOOTINFO_BASE       0x4000000ULL   // 2MB-aligned, above KC image
-#endif
 #if defined(__riscv)
 // riscv64 xnu runs on 4k pages
 #define XNU_BOOTINFO_ALIGN      0x1000ULL

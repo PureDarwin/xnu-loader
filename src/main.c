@@ -522,11 +522,11 @@ static VOID finish_boot_and_jump(VOID *unused) {
 }
 #endif
 
-#if defined(__aarch64__)
-// base of the boot-info block, common.h's XNU_BOOTINFO_BASE. x86 has it at a fixed
-// address, arm64 puts it right after the kernel image (place_bootinfo_after_kernel)
+// base of the boot-info block, common.h's XNU_BOOTINFO_BASE. arm64 puts it right after the
+// kernel image (place_bootinfo_after_kernel), x86 picks the first free 2MB-aligned slot above it
 EFI_PHYSICAL_ADDRESS g_xnu_bootinfo_base;
 
+#if defined(__aarch64__)
 // the kernel starts with MMU and caches off, so anything still dirty in the D-cache is invisible to it
 // under KVM that showed up as firmware page tables on the exception vector page
 static VOID arm64_clean_to_poc(UINT64 base, UINT64 size) {
@@ -549,12 +549,27 @@ static EFI_STATUS ReserveBootInfoGuard(AppContext *ctx,
                                        UINTN *guard_pages) {
   EFI_PHYSICAL_ADDRESS base = XNU_BOOTINFO_BASE;
   UINTN pages = (UINTN)((XNU_BOOTINFO_END - XNU_BOOTINFO_BASE) >> EFI_PAGE_SHIFT);
+  EFI_STATUS status = EFI_NOT_FOUND;
 
-  EFI_STATUS status = uefi_call_wrapper(ctx->bs->AllocatePages, 4,
+#if defined(PD_ARCH_X86)
+  for (EFI_PHYSICAL_ADDRESS cand = base;
+       cand + ((UINT64)pages << EFI_PAGE_SHIFT) <= 0x3E000000ULL;
+       cand += 0x200000ULL) {
+    base = cand;
+    status = uefi_call_wrapper(ctx->bs->AllocatePages, 4,
+        AllocateAddress, EfiLoaderData, pages, &base);
+    if (!EFI_ERROR(status)) {
+      g_xnu_bootinfo_base = base;
+      break;
+    }
+  }
+#else
+  status = uefi_call_wrapper(ctx->bs->AllocatePages, 4,
       AllocateAddress, EfiLoaderData, pages, &base);
+#endif
   if (EFI_ERROR(status)) {
     log_error(L"boot-info guard: AllocateAddress(0x%lx, %lu pages) failed: %r\r\n",
-              (UINT64)XNU_BOOTINFO_BASE, (UINT64)pages, status);
+              (UINT64)base, (UINT64)pages, status);
     return status;
   }
 
@@ -997,6 +1012,7 @@ static EFI_STATUS place_kernel(BootRun *b) {
 #endif
 
   // compute the vm range for phys_base before any allocation, as Apple: lo32(lowest_vmaddr) + kslide
+  UINT64 span = 0;
   {
     UINT64 lo = 0, hi = 0;
     status = macho_compute_vm_range_pub(&b->image_info, &lo, &hi);
@@ -1005,14 +1021,16 @@ static EFI_STATUS place_kernel(BootRun *b) {
       file_free(&b->ctx, &b->kernel);
       return status;
     }
+    span = hi - lo;
     b->ctx.phys_base = (UINT32)lo;  // physical is always unslid, kslide shifts VAs only
     log_info(L"phys_base=0x%lx kslide=0x%x span=0x%lx\r\n",
-             (UINT64)b->ctx.phys_base, b->ctx.kslide, hi - lo);
+             (UINT64)b->ctx.phys_base, b->ctx.kslide, span);
   }
 
 #if !defined(__aarch64__)
-  // x86: reserve the fixed boot-info block (0x4000000) before staging can land on it
+  // x86: reserve a 2MB-aligned boot-info block above the kernel before staging can land on it
   // arm64 carves the block out of the staging region afterwards
+  g_xnu_bootinfo_base = (X86_KERNEL_PHYS + b->ctx.kslide + span + 0x1FFFFFULL) & ~0x1FFFFFULL;
   status = ReserveBootInfoGuard(&b->ctx, &b->bootinfo_guard_base, &b->bootinfo_guard_pages);
   if (EFI_ERROR(status)) {
     file_free(&b->ctx, &b->kernel);
